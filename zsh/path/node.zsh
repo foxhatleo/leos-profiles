@@ -36,9 +36,20 @@ leos-node-completions() {
       npm)  leos-source-cached npm-completion  $commands[npm]  completion     || status_=$? ;;
       pnpm) leos-source-cached pnpm-completion $commands[pnpm] completion zsh || status_=$? ;;
       # Bun chooses its output dialect from SHELL, not the actual interpreter.
-      # A Zsh launched from Bash/Fish must still receive Zsh code. Bump the key
-      # so an older wrong-dialect cache is never reused.
-      bun)  SHELL=zsh leos-source-cached bun-completion-zsh $commands[bun] completions || status_=$? ;;
+      # A Zsh launched from Bash/Fish must still receive Zsh code. When Bun
+      # emits `#compdef bun`, store it lazily on fpath; otherwise fall back to
+      # leos-source-cached with the pregenerated buffer.
+      bun)
+        SHELL=zsh __leos_ensure_completion_file bun "$commands[bun]" completions || status_=$?
+        if (( status_ == 0 )); then
+          autoload -Uz _bun && compdef _bun bun
+        elif (( status_ == 1 )); then
+          status_=0
+          SHELL=zsh leos-source-cached bun-completion "$commands[bun]" completions || status_=$?
+        else
+          status_=1
+        fi
+        ;;
     esac
     # Only status 1 is a fresh failure; 2 means it was already reported on an
     # earlier shell, and repeating it every startup would just be noise.

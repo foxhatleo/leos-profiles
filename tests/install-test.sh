@@ -1931,16 +1931,31 @@ test_fedora_media_swaps_only_ffmpeg() {
   rpm() { [[ $1 == -E ]] && printf '44\n'; return 1; }
   SELECTED_GROUPS=media
   out=$(install_os_packages)
-  assert_contains "$out" "+ sudo dnf install -y https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-44.noarch.rpm"
+  assert_contains "$out" "+ sudo dnf install -y distribution-gpg-keys "
+  assert_contains "$out" "Would verify https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-44.noarch.rpm against /usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-free-fedora-44"
   assert_contains "$out" "+ sudo dnf install -y ImageMagick "
   assert_contains "$out" "+ sudo dnf swap -y ffmpeg-free ffmpeg --allowerasing"
   [[ $(grep -c -- --allowerasing <<< "$out") == 1 ]] || fail "--allowerasing reached another command: $out"
+  rpmkeys() {
+    case $MOCK_CHECK in
+      ok) printf '%s: digests signatures OK\n' "$2" ;;
+      unsigned) printf '%s: digests OK\n' "$2" ;;
+      bad) printf '%s: RSA sha1 ((MD5) PGP) NOT OK\n' "$2" ;;
+    esac
+  }
+  MOCK_CHECK=ok verify_rpm_signature /tmp/pkg.rpm || fail "verify_rpm_signature rejected valid signature"
+  MOCK_CHECK=unsigned
+  if verify_rpm_signature /tmp/pkg.rpm; then fail "verify_rpm_signature accepted unsigned digest-only rpm"; fi
+  MOCK_CHECK=bad
+  if verify_rpm_signature /tmp/pkg.rpm; then fail "verify_rpm_signature accepted NOT OK rpm"; fi
+  unset -f rpmkeys
   SELECTED_GROUPS=core-utils
   out=$(install_os_packages)
   [[ $out != *rpmfusion* && $out != *swap* && $out != *allowerasing* ]] || fail "a non-media install touched RPM Fusion: $out"
   # No ffmpeg-free, but Fedora's split -free libraries may still be present as
   # other packages' dependencies: the plain install replaces them, scoped.
   DRY_RUN=0
+  package_installed() { [[ $1 == rpmfusion-free-release ]]; }
   run_root() { printf '+ %s\n' "$*"; }
   pkg_install() { printf '+ pkg_install %s\n' "$*"; }
   out=$(fedora_install_media ImageMagick ffmpeg)

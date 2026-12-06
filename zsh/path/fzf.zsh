@@ -30,7 +30,11 @@ if whence -p fzf >/dev/null; then
   fi
   # Ctrl-T previews files with bat when it is available.
   if whence -p bat >/dev/null && [[ -z ${FZF_CTRL_T_OPTS:-} ]]; then
-    export FZF_CTRL_T_OPTS="--preview 'bat --style=numbers --color=always --line-range :500 {}'"
+    if [[ -n ${NO_COLOR:-} || ${TERM:-} == dumb ]]; then
+      export FZF_CTRL_T_OPTS="--preview 'bat --style=numbers --color=never --line-range :500 {}'"
+    else
+      export FZF_CTRL_T_OPTS="--preview 'bat --style=numbers --color=always --line-range :500 {}'"
+    fi
   fi
 fi
 

@@ -203,6 +203,7 @@ finish_manual_actions() {
     printf '\n%s\n' "Still to do by hand:" >&2
     printf '%s' "$PENDING_MANUAL_EXPLANATIONS" | sed 's/^/  [ ] /' >&2
     [[ ${1:-} != final ]] || return 0
+    # shellcheck disable=SC2153  # TARGET is defined in install.sh
     warn "Setup stopped for the action above (exit 3). Once it is done, finish with: bash $TARGET/install.sh setup (choose the saved choices)"
     exit 3
   fi
@@ -212,6 +213,7 @@ finish_manual_actions() {
     # there is nothing for reconcile to resume: the command itself is the fix.
     warn "Manual action required (exit 3). Nothing was changed; run the command above in your own terminal. There is nothing to resume."
   else
+    # shellcheck disable=SC2153  # TARGET is defined in install.sh
     warn "Manual action required (exit 3). Complete each manual-action record above, then resume with: bash $TARGET/install.sh reconcile --yes"
   fi
   printf '%s' "$PENDING_MANUAL_EXPLANATIONS" | sed 's/^/  - /' >&2
@@ -381,8 +383,27 @@ provision_ssh() {
   done
 }
 
+# Emit "<sec|ssb>\t<fpr>" while draining all gpg output to avoid SIGPIPE.
+gpg_secret_key_record() {
+  local target=$1
+  gpg --batch --with-colons --list-secret-keys "$target" 2>/dev/null | awk -F: -v want="$target" '
+    BEGIN { want=toupper(want); kind=""; match_kind=""; fpr="" }
+    /^(sec|ssb):/ { kind=$1; next }
+    /^fpr:/ {
+      if (toupper($10) == want && fpr == "") { fpr=$10; match_kind=kind }
+    }
+    END {
+      if (fpr == "") exit 1
+      printf "%s\t%s\n", match_kind, fpr
+    }
+  '
+}
+
 gpg_secret_fingerprint() {
-  gpg --batch --with-colons --list-secret-keys "$1" 2>/dev/null | awk -F: '/^fpr:/{print $10; exit}'
+  local kind fpr
+  IFS=$'\t' read -r kind fpr <<< "$(gpg_secret_key_record "$1")" || return 1
+  [[ $kind == sec ]] || return 1
+  printf '%s\n' "$fpr"
 }
 
 gpg_key_has_email() {
@@ -476,7 +497,7 @@ provision_gpg() {
   git -C "$temp_repo" config gpg.format openpgp
   git -C "$temp_repo" config user.signingkey "$keyid"
   git -C "$temp_repo" config commit.gpgsign true
-  if ! git -C "$temp_repo" commit --allow-empty -S -m 'Verify Leo profiles signing setup' >/dev/null; then
+  if ! git -c core.hooksPath=/dev/null -c core.fsmonitor=false -C "$temp_repo" commit --allow-empty -S -m 'Verify Leo profiles signing setup' >/dev/null; then
     rm -rf "$temp_repo"
     die "GPG key cannot sign a Git commit"
   fi

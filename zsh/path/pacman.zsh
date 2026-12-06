@@ -1,7 +1,7 @@
 # Pacman checkup — Arch is rolling, so `pacman -Syu` is inherently an in-release
 # upgrade (there is no separate OS release to upgrade to). Drops the init cache
 # afterwards, as apt-checkup does (see path/apt.zsh).
-if command -v pacman >/dev/null 2>&1; then
+if whence -p pacman >/dev/null; then
   pacman-checkup() {
     local -a orphans
     sudo pacman -Syu --noconfirm || return 1

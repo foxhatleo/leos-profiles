@@ -67,13 +67,13 @@ jobs:
         run: |
           # Pin the linter so CI and local runs report the same checks.
           archive="shellcheck-$VERSION.linux.x86_64.tar.xz"
-          curl --proto '=https' --tlsv1.2 -fsSLo "$RUNNER_TEMP/$archive" \
+          curl --proto '=https' --tlsv1.2 --retry 3 --retry-delay 5 -fsSLo "$RUNNER_TEMP/$archive" \
             "https://github.com/koalaman/shellcheck/releases/download/$VERSION/$archive"
           printf '%s  %s\n' "$SHA256" "$RUNNER_TEMP/$archive" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/shellcheck-$VERSION" >> "$GITHUB_PATH"
       - name: Lint the installer and bootstrap
-        run: shellcheck --version && shellcheck -s bash -x install.sh bootstrap.sh installer/*.sh tests/*.sh
+        run: shellcheck --version && shellcheck -s bash -x install.sh bootstrap.sh installer/*.sh scripts/*.sh tests/*.sh
       # Each linter below runs even when an earlier one failed, so one push
       # reports every finding instead of the first failing tool's.
       - name: Install pinned actionlint
@@ -83,7 +83,7 @@ jobs:
           SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
           archive="actionlint_${VERSION}_linux_amd64.tar.gz"
-          curl --proto '=https' --tlsv1.2 -fsSLo "$RUNNER_TEMP/$archive" \
+          curl --proto '=https' --tlsv1.2 --retry 3 --retry-delay 5 -fsSLo "$RUNNER_TEMP/$archive" \
             "https://github.com/rhysd/actionlint/releases/download/v$VERSION/$archive"
           printf '%s  %s\n' "$SHA256" "$RUNNER_TEMP/$archive" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/actionlint"
@@ -115,11 +115,11 @@ jobs:
           SHA256: 76e77641faa025814b77f153b29796b8e6fa2fca03e0c76a691608b86c7ea7bf
         run: |
           binary="$RUNNER_TEMP/shfmt"
-          curl --proto '=https' --tlsv1.2 -fsSLo "$binary" \
+          curl --proto '=https' --tlsv1.2 --retry 3 --retry-delay 5 -fsSLo "$binary" \
             "https://github.com/mvdan/sh/releases/download/$VERSION/shfmt_${VERSION}_linux_amd64"
           printf '%s  %s\n' "$SHA256" "$binary" | sha256sum -c -
           chmod +x "$binary"
-          "$binary" -d -i 2 -ci install.sh bootstrap.sh installer/*.sh tests/*.sh
+          "$binary" -d -i 2 -ci install.sh bootstrap.sh installer/*.sh scripts/*.sh tests/*.sh
 
   install-checks:
     name: Installer + util checks (gating)
@@ -134,23 +134,25 @@ jobs:
           python-version: "3.12"
       - name: Install shell test dependencies
         run: sudo apt-get update && sudo apt-get install -y zsh
-      - name: Compile and exercise the metadata utility
-        run: python3 -m py_compile util/rmdsstore.py
+      - name: Compile and exercise the metadata utility and benchmark script
+        run: python3 -m py_compile util/rmdsstore.py tests/startup_benchmark.py
       - name: Test metadata utility behaviour
         run: python3 tests/rmdsstore_test.py
       - name: Test deterministic installer logic
         run: bash tests/install-test.sh
       - name: Test credential workflows without external mutations
         run: bash tests/credentials-test.sh
+      - name: Test real GPG/SSH cryptography in an isolated keyring
+        run: bash tests/credentials-gpg-test.sh
       - name: Test Node dependency and activation logic
         run: bash tests/node-test.sh
       - name: Test runtime cache and completion integration
         run: zsh tests/runtime-cache-test.zsh
       - name: Test legacy-copy migrations in a fixture HOME
         run: bash tests/migration-test.sh
-      - name: Syntax-check the installer, bootstrap and shell tests
+      - name: Syntax-check the installer, bootstrap, scripts and shell tests
         run: |
-          for script in install.sh bootstrap.sh installer/*.sh tests/*.sh; do
+          for script in install.sh bootstrap.sh installer/*.sh scripts/*.sh tests/*.sh; do
             bash -n "$script"
           done
       - name: Validate starship TOML
@@ -197,6 +199,11 @@ jobs:
         run: /bin/bash --version && /bin/bash tests/install-test.sh
       - name: Test credential workflows without external mutations (system Bash 3.2)
         run: /bin/bash tests/credentials-test.sh
+      - name: Test real GPG/SSH cryptography in an isolated keyring (macos-26)
+        if: matrix.runner == 'macos-26'
+        run: |
+          command -v gpg >/dev/null || brew install gnupg
+          /bin/bash tests/credentials-gpg-test.sh
       - name: Test Node dependency and activation logic
         run: /bin/bash tests/node-test.sh
       - name: Test legacy-copy migrations in a fixture HOME (system Bash 3.2)
@@ -274,8 +281,18 @@ jobs:
             '
           elif [[ $FAMILY == fedora ]]; then
             docker run --rm -v "$PWD:/repo:ro" "$IMAGE" bash -lc '
-              dnf install -y findutils grep rpm ca-certificates &&
-              dnf install -y "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm" &&
+              set -e
+              dnf install -y findutils grep rpm ca-certificates distribution-gpg-keys &&
+              fedora_ver=$(rpm -E %fedora) &&
+              key_file="/usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-free-fedora-$fedora_ver" &&
+              test -r "$key_file" &&
+              rpm --import "$key_file" &&
+              curl --proto "=https" --tlsv1.2 -fsSLo /tmp/rpmfusion-free-release.rpm \
+                "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$fedora_ver.noarch.rpm" &&
+              checksig_out=$(rpmkeys --checksig /tmp/rpmfusion-free-release.rpm) &&
+              printf "%s\n" "$checksig_out" &&
+              [[ $checksig_out != *"NOT OK"* && ( $checksig_out == *signatures* || $checksig_out == *pgp* || $checksig_out == *gpg* ) ]] &&
+              dnf install -y /tmp/rpmfusion-free-release.rpm &&
               bash /repo/tests/package-map-availability.sh fedora &&
               bash /repo/tests/apply-dryrun-test.sh &&
               bash /repo/tests/readonly-test.sh

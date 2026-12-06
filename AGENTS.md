@@ -49,6 +49,7 @@ for f in zsh/*.zsh zsh/path/*.zsh tests/*.zsh; do zsh -n "$f" || exit; done
 shellcheck -s bash -x install.sh bootstrap.sh installer/*.sh tests/*.sh   # 0.11.0
 bash tests/install-test.sh
 bash tests/credentials-test.sh
+bash tests/credentials-gpg-test.sh
 bash tests/node-test.sh
 bash tests/migration-test.sh
 bash tests/apply-dryrun-test.sh
@@ -59,6 +60,8 @@ python3 tests/rmdsstore_test.py
 ruff check util tests
 actionlint
 ```
+
+Or run the full offline suite in one shot: `/bin/bash scripts/check.sh --offline`.
 
 To see the setup wizard without changing anything:
 `bash install.sh setup --dry-run` (add `--plain` for the numbered prompts).

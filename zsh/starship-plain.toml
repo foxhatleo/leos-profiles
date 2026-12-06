@@ -6,9 +6,10 @@
 # lower it where a slow toolchain probe makes Enter feel sluggish.
 command_timeout = 500
 
-# Explicit fallback when LEOS_PLAIN_PROMPT=1. Keep the profile readable in a
-# stock terminal or on a headless host without a Nerd Font.
-format = "$username$hostname $directory$git_branch$git_status$nodejs$python$ruby$line_break$character"
+# Explicit fallback when LEOS_PLAIN_PROMPT=1 (or Linux console TERM=linux).
+# Keep the profile readable in a stock terminal or on a headless host without a
+# Nerd Font.
+format = "$username$hostname $directory$git_branch$git_status$golang$nodejs$bun$python$ruby$docker_context$status$line_break$character"
 
 [username]
 show_always = true
@@ -35,8 +36,16 @@ format = '[$symbol$branch]($style) '
 [git_status]
 format = '[$all_status$ahead_behind]($style) '
 
+[golang]
+symbol = 'go:'
+format = '[$symbol$version]($style) '
+
 [nodejs]
 symbol = 'node:'
+format = '[$symbol$version]($style) '
+
+[bun]
+symbol = 'bun:'
 format = '[$symbol$version]($style) '
 
 [python]
@@ -47,6 +56,15 @@ format = '[$symbol$version]($style) '
 symbol = 'rb:'
 format = '[$symbol$version]($style) '
 
+[docker_context]
+symbol = 'docker:'
+format = '[$symbol$context]($style) '
+
+[status]
+disabled = false
+style = 'bold red'
+format = '[exit:$status]($style) '
+
 [character]
 success_symbol = '[>](bold green)'
-error_symbol = '[>](bold red)'
+error_symbol = '[!>](bold red)'

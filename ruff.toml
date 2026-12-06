@@ -1,2 +1,6 @@
-# rmdsstore runs under macOS's /usr/bin/python3 (3.9), so reject newer syntax.
+# rmdsstore and CI benchmark scripts run under macOS's /usr/bin/python3 (3.9), so reject newer syntax.
 target-version = "py39"
+
+[lint]
+select = ["E", "F", "W", "B", "UP"]
+ignore = ["E501"]
