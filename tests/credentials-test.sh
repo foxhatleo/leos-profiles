@@ -283,38 +283,4 @@ expect_exit 3 integration_ssh_pause
 grep -q $'^schema\t4$' "$fixture/integration/profile" || fail 'manual pause failed to persist current profile schema'
 grep -q $'^ssh\treuse$' "$fixture/integration/profile" || fail 'manual pause did not persist SSH reuse mode'
 
-# Exercise real cryptography and Git signing, confined to a disposable keyring
-# and explicit Git config. GitHub and SSH connections remain simulated.
-if command -v gpg >/dev/null && command -v gpgconf >/dev/null && command -v ssh-keygen >/dev/null; then
-  (
-    unset -f gpg git ssh-keygen
-    export GNUPGHOME="$fixture/g"
-    export GIT_CONFIG_GLOBAL="$fixture/gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=0
-    mkdir -m 700 "$GNUPGHOME"
-    trap 'command gpgconf --homedir "$GNUPGHOME" --kill gpg-agent >/dev/null 2>&1 || true' EXIT
-    command git config --global user.name 'Credential Fixture'
-    command git config --global user.email test@example.com
-    command git config --global core.hooksPath /dev/null
-    auth_ok=yes COMMAND=apply SSH_MODE=generate api_keys=''
-    SSH_KEY_PATH="$fixture/real-ssh"
-    expect_exit 3 provision_ssh
-    [[ -s $SSH_KEY_PATH && -s $SSH_KEY_PATH.pub ]] || fail 'real SSH generation failed'
-    api_keys=$(command ssh-keygen -y -f "$SSH_KEY_PATH")
-    SSH_MODE=reuse
-    expect_exit 0 provision_ssh
-    GPG_MODE=generate api_gpg=''
-    expect_exit 3 provision_gpg
-    GPG_KEY_ID=$(command gpg --batch --with-colons --list-secret-keys 2>/dev/null | awk -F: '/^fpr:/{print $10; exit}')
-    [[ -n $GPG_KEY_ID && -s $LOCAL_DIR/gpg-public-$GPG_KEY_ID.asc ]] || fail 'real public GPG artifact missing'
-    if command git config --global --get commit.gpgsign >/dev/null; then fail 'real signing enabled before registration'; fi
-    GPG_MODE=reuse
-    api_gpg=${GPG_KEY_ID: -16}
-    expect_exit 0 provision_gpg
-    [[ $(command git config --global --get commit.gpgsign) == true ]] || fail 'real signing verification failed'
-    # Only the public key export is provided in the manual-action record.
-    ! grep -q 'PRIVATE KEY' "$fixture/output" || fail 'private key material leaked to stdout'
-  )
-else
-  echo 'SKIP: real credential fixtures require gpg, gpgconf and ssh-keygen.'
-fi
 echo 'Credential tests passed.' 

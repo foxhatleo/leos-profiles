@@ -28,7 +28,9 @@ rm -rf -- "$FIXTURE/profile/zsh/plugins" "$FIXTURE/profile/zsh/_private.zsh"
 # The interpreter running this test also runs the installer (macOS CI runs both
 # under the system Bash 3.2). A developer's ZDOTDIR must not steer the plan.
 unset ZDOTDIR
-out=$(HOME="$FIXTURE/home" XDG_STATE_HOME="$FIXTURE/home/.local/state" \
+out=$(env -i PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+  HOME="$FIXTURE/home" TMPDIR="${TMPDIR:-/tmp}" \
+  XDG_STATE_HOME="$FIXTURE/home/.local/state" \
   XDG_CONFIG_HOME="$FIXTURE/home/.config" XDG_CACHE_HOME="$FIXTURE/home/.cache" \
   XDG_DATA_HOME="$FIXTURE/home/.local/share" \
   "${BASH:-bash}" "$FIXTURE/profile/install.sh" apply --yes --dry-run)
@@ -59,7 +61,9 @@ fi
 # from a file standing in for /dev/tty): the plan it shows is applied in the
 # same process.
 printf '%s\n' '' '' '' y > "$FIXTURE/answers"
-out=$(HOME="$FIXTURE/home" XDG_STATE_HOME="$FIXTURE/home/.local/state" \
+out=$(env -i PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+  HOME="$FIXTURE/home" TMPDIR="${TMPDIR:-/tmp}" \
+  XDG_STATE_HOME="$FIXTURE/home/.local/state" \
   XDG_CONFIG_HOME="$FIXTURE/home/.config" XDG_CACHE_HOME="$FIXTURE/home/.cache" \
   XDG_DATA_HOME="$FIXTURE/home/.local/share" UI_TTY="$FIXTURE/answers" UI_PLAIN=1 \
   "${BASH:-bash}" "$FIXTURE/profile/install.sh" setup --dry-run < /dev/null 2>&1) || fail "setup --dry-run failed"
