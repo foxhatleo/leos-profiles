@@ -20,8 +20,22 @@ fi
 
 # Helpers. The profile's own code calls only these private __leos_* names; the
 # short public names are defined further down, for the override files only.
-__leos_puts()     { print -Pn "%B%F{blue}===>%f%b "; print -r -- "$*"; }
-__leos_puts_err() { print -Pn "%B%F{red}===>%f%b " >&2; print -r -- "$*" >&2; }
+__leos_puts() {
+  if [[ -t 1 && ${TERM:-} != dumb && -z ${NO_COLOR:-} ]]; then
+    print -Pn "%B%F{blue}===>%f%b "
+  else
+    print -n -- "===> "
+  fi
+  print -r -- "$*"
+}
+__leos_puts_err() {
+  if [[ -t 2 && ${TERM:-} != dumb && -z ${NO_COLOR:-} ]]; then
+    print -Pn "%B%F{red}!!>%f%b " >&2
+  else
+    print -n -- "!!> " >&2
+  fi
+  print -r -- "$*" >&2
+}
 
 # Prepend $1 to PATH (dedup, move-to-front) if it is a real dir.
 # __leos_add_path <dir> [required]  — with "required", warn + return 1 when missing.

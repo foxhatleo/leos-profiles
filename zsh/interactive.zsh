@@ -265,7 +265,11 @@ _leos_plugin zsh-syntax-highlighting/zsh-syntax-highlighting.zsh   # MUST be las
 
 # Starship prompt. The built-in fallback is used whenever Starship cannot drive
 # the prompt, whether because it is absent or because its init produced nothing.
-typeset -g _leos_fallback_prompt='%F{cyan}%n@%m%f %F{blue}%~%f %# '
+if [[ -n ${NO_COLOR:-} || ${TERM:-} == dumb ]]; then
+  typeset -g _leos_fallback_prompt='%n@%m %~ %# '
+else
+  typeset -g _leos_fallback_prompt='%F{cyan}%n@%m%f %F{blue}%~%f %# '
+fi
 
 # `whence -p`, not `command -v`: a function named starship must not count. The
 # cached init below then takes the binary's path from $commands.

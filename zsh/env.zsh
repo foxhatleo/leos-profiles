@@ -28,11 +28,16 @@ if [[ -z ${LANG:-} ]]; then
 fi
 
 # Term colors. Inherited values win, as LANG and EDITOR do: a palette from
-# dircolors, vivid or the user's own environment is not replaced.
-export CLICOLOR=1
-: ${LSCOLORS:=gxBxhxDxfxhxhxhxhxcxcx}
-: ${LS_COLORS:='di=36:ln=1;31:so=37:pi=1;33:ex=35:bd=37:cd=37:su=37:sg=37:tw=32:ow=32'}
-export LSCOLORS LS_COLORS
+# dircolors, vivid or the user's own environment is not replaced. Respect
+# NO_COLOR and dumb terminals by skipping ANSI defaults and color flags.
+typeset -gi __leos_use_color=0
+if [[ -z ${NO_COLOR:-} && ${TERM:-} != dumb ]]; then
+  __leos_use_color=1
+  export CLICOLOR=1
+  : ${LSCOLORS:=gxBxhxDxfxhxhxhxhxcxcx}
+  : ${LS_COLORS:='di=36:ln=1;31:so=37:pi=1;33:ex=35:bd=37:cd=37:su=37:sg=37:tw=32:ow=32'}
+  export LSCOLORS LS_COLORS
+fi
 
 # Editor
 export EDITOR="${EDITOR:-nano}"
@@ -42,29 +47,31 @@ export EDITOR="${EDITOR:-nano}"
 # Decided from where `ls` resolves, without running it; only an ls this cannot
 # place (BusyBox, another BSD, an unusual install) is probed.
 typeset -ga __leos_ls_color=()
-() {
-  local real=
-  # `whence -p` first, so reading $commands does not fill the whole command
-  # table (see entries.zsh).
-  ! whence -p ls >/dev/null || real=${commands[ls]:A}
-  if [[ ${real:t} == busybox ]]; then
-    :
-  elif [[ ${real:t} == gls || $real == */coreutils/* || $real == */gnubin/* ]]; then
-    __leos_ls_color=(--color=auto)
-    return
-  elif [[ $OSTYPE == linux* ]]; then
-    __leos_ls_color=(--color=auto)
-    return
-  elif [[ $OSTYPE == darwin* && $real == /bin/ls ]]; then
-    __leos_ls_color=(-G)
-    return
-  fi
-  if command ls --color=auto -d . >/dev/null 2>&1; then
-    __leos_ls_color=(--color=auto)
-  elif [[ $OSTYPE == darwin* ]]; then
-    __leos_ls_color=(-G)
-  fi
-}
+if (( __leos_use_color )); then
+  () {
+    local real=
+    # `whence -p` first, so reading $commands does not fill the whole command
+    # table (see entries.zsh).
+    ! whence -p ls >/dev/null || real=${commands[ls]:A}
+    if [[ ${real:t} == busybox ]]; then
+      :
+    elif [[ ${real:t} == gls || $real == */coreutils/* || $real == */gnubin/* ]]; then
+      __leos_ls_color=(--color=auto)
+      return
+    elif [[ $OSTYPE == linux* ]]; then
+      __leos_ls_color=(--color=auto)
+      return
+    elif [[ $OSTYPE == darwin* && $real == /bin/ls ]]; then
+      __leos_ls_color=(-G)
+      return
+    fi
+    if command ls --color=auto -d . >/dev/null 2>&1; then
+      __leos_ls_color=(--color=auto)
+    elif [[ $OSTYPE == darwin* ]]; then
+      __leos_ls_color=(-G)
+    fi
+  }
+fi
 
 # __leos_ls_eza_compatible <ls arguments...>
 # Succeeds when eza would read every argument the way ls does, so the `ls`
@@ -134,13 +141,23 @@ if [[ ${LEOS_DISABLE_ALIASES:-0} != 1 ]]; then
   if whence -p eza >/dev/null; then
     # eza only for a terminal, as cat below: a pipe or redirection (`ls | wc
     # -l`, `ls > list`) keeps the real ls's one-name-per-line output.
-    function ls {
-      if [[ -t 1 ]] && __leos_ls_eza_compatible "$@"; then
-        command eza --color=auto --group-directories-first "$@"
-      else
-        command ls "${__leos_ls_color[@]}" "$@"
-      fi
-    }
+    if (( __leos_use_color )); then
+      function ls {
+        if [[ -t 1 ]] && __leos_ls_eza_compatible "$@"; then
+          command eza --color=auto --group-directories-first "$@"
+        else
+          command ls "${__leos_ls_color[@]}" "$@"
+        fi
+      }
+    else
+      function ls {
+        if [[ -t 1 ]] && __leos_ls_eza_compatible "$@"; then
+          command eza --color=never --group-directories-first "$@"
+        else
+          command ls "$@"
+        fi
+      }
+    fi
     __leos_wrappers[ls]=$functions[ls]
   elif (( $#__leos_ls_color )); then
     function ls { command ls "${__leos_ls_color[@]}" "$@"; }
@@ -150,13 +167,23 @@ if [[ ${LEOS_DISABLE_ALIASES:-0} != 1 ]]; then
     # bat only where it is a drop-in: a terminal reading plain file operands.
     # Any option (`cat -v`, `cat -n`, `cat --`) and any pipe or redirection
     # gets the real cat, so scripts and muscle memory keep POSIX behaviour.
-    function cat {
-      if [[ -t 1 ]] && (( ! ${argv[(I)-?*]} )); then
-        command bat --style=plain --paging=never "$@"
-      else
-        command cat "$@"
-      fi
-    }
+    if (( __leos_use_color )); then
+      function cat {
+        if [[ -t 1 ]] && (( ! ${argv[(I)-?*]} )); then
+          command bat --style=plain --paging=never "$@"
+        else
+          command cat "$@"
+        fi
+      }
+    else
+      function cat {
+        if [[ -t 1 ]] && (( ! ${argv[(I)-?*]} )); then
+          command bat --style=plain --paging=never --color=never "$@"
+        else
+          command cat "$@"
+        fi
+      }
+    fi
     __leos_wrappers[cat]=$functions[cat]
     # Colorized man pages from the same pager. `col -bx` strips the overstrike
     # sequences groff emits, which bat would otherwise render literally.
@@ -168,7 +195,7 @@ if [[ ${LEOS_DISABLE_ALIASES:-0} != 1 ]]; then
     # would cost a `bat --version` fork per shell; switch once a bat with
     # #3517 is what every supported platform packages, keeping
     # __leos_wrappers[MANPAGER] (what LEOS_DISABLE_ALIASES removes) in step.
-    if [[ -z ${MANPAGER:-} ]]; then
+    if (( __leos_use_color )) && [[ -z ${MANPAGER:-} ]]; then
       export MANPAGER="sh -c 'col -bx | bat -l man -p'"
       __leos_wrappers[MANPAGER]=$MANPAGER
       if [[ -z ${MANROFFOPT:-} ]]; then
@@ -179,7 +206,7 @@ if [[ ${LEOS_DISABLE_ALIASES:-0} != 1 ]]; then
   fi
   # GNU and BSD grep both take --color; BusyBox builds may not, so only a grep
   # that resolves to busybox is still probed.
-  if whence -p grep >/dev/null && {
+  if (( __leos_use_color )) && whence -p grep >/dev/null && {
        [[ ${commands[grep]:A:t} != busybox ]] ||
        command grep --color=auto '' /dev/null >/dev/null 2>&1 || [[ $? == 1 ]]
      }; then
@@ -244,13 +271,21 @@ zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}'   # case-insensitive
 # `menu no`, not `menu select`: fzf-tab provides the menu UI and its README asks
 # for this so it can capture the unambiguous prefix before opening the finder.
 zstyle ':completion:*' menu no
-zstyle ':completion:*' list-colors ${(s.:.)LS_COLORS}        # colorize menu; also picked up by fzf-tab
+if (( __leos_use_color )); then
+  zstyle ':completion:*' list-colors ${(s.:.)LS_COLORS}        # colorize menu; also picked up by fzf-tab
+else
+  zstyle ':completion:*' list-colors ''
+fi
 zstyle ':completion:*:descriptions' format '[%d]'            # fzf-tab uses these as group headers
 # Directory preview in fzf-tab's finder, matching the eza/bat aesthetic above.
 # Without eza (it is not packaged on every distribution) the real ls draws it;
 # BSD ls only colours a terminal unless CLICOLOR_FORCE is set.
 if whence -p eza >/dev/null; then
-  zstyle ':fzf-tab:complete:cd:*' fzf-preview 'eza -1 --color=always $realpath'
+  if (( __leos_use_color )); then
+    zstyle ':fzf-tab:complete:cd:*' fzf-preview 'eza -1 --color=always $realpath'
+  else
+    zstyle ':fzf-tab:complete:cd:*' fzf-preview 'eza -1 --color=never $realpath'
+  fi
 elif [[ ${__leos_ls_color[1]-} == --color=auto ]]; then
   zstyle ':fzf-tab:complete:cd:*' fzf-preview 'command ls -1 --color=always $realpath'
 elif [[ ${__leos_ls_color[1]-} == -G ]]; then
@@ -274,6 +309,7 @@ if __leos_cache_dir; then
   fi
   unset _leos_zcompcache
 fi
+unset __leos_use_color
 
 # iTerm2 integration is deliberately opt-in: it is external shell code and is
 # no longer downloaded by the installer. Install it through iTerm2, then set

@@ -1620,11 +1620,19 @@ for name in sys.argv[1:]:
     # Root is shown in red in both prompts.
     assert "red" in config["username"]["style_root"], name
     assert "red" not in config["username"]["style_user"], name
-# The themed prompt never starts a JVM per prompt for a version string.
+    assert "$status" in config["format"], name
+    assert config["status"]["disabled"] is False, name
+# The themed prompt never starts a JVM per prompt for a version string, and uses
+# high-contrast dark foreground on bright pills.
 with open(sys.argv[1], "rb") as handle:
     themed = tomllib.load(handle)
 for module in ("java", "kotlin"):
     assert themed[module]["disabled"] is True, module
+assert "color_fg_dark" in themed["palettes"]["gruvbox_dark"]
+assert "!" in themed["character"]["error_symbol"]
+with open(sys.argv[2], "rb") as handle:
+    plain = tomllib.load(handle)
+assert "!>" in plain["character"]["error_symbol"]
 PY
 fi
 
@@ -1796,6 +1804,70 @@ run_block 'uv and bun write #compdef completions lazily to fpath without eager e
   source "$LEOS_TEST_ROOT/zsh/path/uv.zsh"
   leos-node-completions
   [[ $(wc -l < "$HOME/spawns") -eq 2 ]] || { print -u2 -r -- "lazy cache missed on second call"; exit 1; }
+'
+
+run_block '__leos_puts_err uses !!> prefix and strips ANSI when non-TTY or NO_COLOR' \
+  HOME="$tmp/puts-home" ZDOTDIR="$tmp/puts-home" LEOS_PROFILES_HOME="$root" NO_COLOR=1 TERM=xterm-256color PATH="$fakepath" -- '
+  setopt err_return no_unset pipe_fail
+  mkdir -p "$HOME"
+  source "$LEOS_PROFILES_HOME/zsh/start.zsh"
+  out=$(__leos_puts "hello")
+  err=$(__leos_puts_err "boom" 2>&1)
+  [[ $out == "===> hello" ]] || { print -u2 -r -- "unexpected puts: ${(q+)out}"; exit 1; }
+  [[ $err == "!!> boom" ]] || { print -u2 -r -- "unexpected puts_err: ${(q+)err}"; exit 1; }
+'
+
+run_block 'NO_COLOR and TERM=dumb disable color exports, wrappers, fzf preview and fallback prompt color' \
+  HOME="$tmp/nocolor-home" ZDOTDIR="$tmp/nocolor-home" LEOS_PROFILES_HOME="$root" PATH="$tmp/nocolor-home/bin:$fakepath" -- '
+  setopt err_return no_unset pipe_fail
+  mkdir -p "$HOME" "$HOME/bin"
+  cat > "$HOME/bin/fzf" <<\EOF
+#!/bin/sh
+[ "${1:-}" = "--zsh" ] && exit 0
+exit 0
+EOF
+  cat > "$HOME/bin/bat" <<\EOF
+#!/bin/sh
+echo "bat:$*"
+EOF
+  cat > "$HOME/bin/eza" <<\EOF
+#!/bin/sh
+echo "eza:$*"
+EOF
+  chmod +x "$HOME/bin/fzf" "$HOME/bin/bat" "$HOME/bin/eza"
+
+  for mode in NO_COLOR_MODE DUMB_MODE; do
+    if [[ $mode == NO_COLOR_MODE ]]; then
+      out=$(NO_COLOR=1 TERM=xterm-256color zsh -dfic "
+        setopt err_return no_unset
+        unset CLICOLOR LSCOLORS LS_COLORS FZF_CTRL_T_OPTS MANPAGER 2>/dev/null || true
+        source \"$LEOS_PROFILES_HOME/zsh/start.zsh\"
+        [[ -z \${CLICOLOR:-} ]] || exit 1
+        (( \${#__leos_ls_color} == 0 )) || exit 2
+        [[ \${FZF_CTRL_T_OPTS:-} == *\"--color=never\"* ]] || exit 3
+        [[ \$PROMPT != *\"%F{\"* ]] || exit 4
+        [[ \${functions[ls]} == *\"--color=never\"* ]] || exit 5
+        [[ \${functions[cat]} == *\"--color=never\"* ]] || exit 6
+        print -r -- OK-$mode
+      " </dev/null)
+    else
+      out=$(TERM=dumb zsh -dfic "
+        setopt err_return no_unset
+        unset NO_COLOR CLICOLOR LSCOLORS LS_COLORS FZF_CTRL_T_OPTS MANPAGER 2>/dev/null || true
+        source \"$LEOS_PROFILES_HOME/zsh/start.zsh\"
+        [[ -z \${CLICOLOR:-} ]] || exit 1
+        (( \${#__leos_ls_color} == 0 )) || exit 2
+        [[ -z \${FZF_CTRL_T_OPTS:-} ]] || exit 3
+        [[ \$PS1 == \"\$ \" ]] || exit 4
+        [[ \${functions[ls]} == *\"--color=never\"* ]] || exit 5
+        [[ \${functions[cat]} == *\"--color=never\"* ]] || exit 6
+        source \"$LEOS_PROFILES_HOME/zsh/path/fzf.zsh\"
+        [[ \${FZF_CTRL_T_OPTS:-} == *\"--color=never\"* ]] || exit 7
+        print -r -- OK-$mode
+      " </dev/null)
+    fi
+    [[ $out == OK-$mode ]] || { print -u2 -r -- "failed $mode: $out"; exit 1; }
+  done
 '
 
 print -r -- 'profile tests: PASS'
