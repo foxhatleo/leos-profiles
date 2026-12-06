@@ -203,6 +203,7 @@ finish_manual_actions() {
     printf '\n%s\n' "Still to do by hand:" >&2
     printf '%s' "$PENDING_MANUAL_EXPLANATIONS" | sed 's/^/  [ ] /' >&2
     [[ ${1:-} != final ]] || return 0
+    # shellcheck disable=SC2153  # TARGET is defined in install.sh
     warn "Setup stopped for the action above (exit 3). Once it is done, finish with: bash $TARGET/install.sh setup (choose the saved choices)"
     exit 3
   fi
@@ -212,6 +213,7 @@ finish_manual_actions() {
     # there is nothing for reconcile to resume: the command itself is the fix.
     warn "Manual action required (exit 3). Nothing was changed; run the command above in your own terminal. There is nothing to resume."
   else
+    # shellcheck disable=SC2153  # TARGET is defined in install.sh
     warn "Manual action required (exit 3). Complete each manual-action record above, then resume with: bash $TARGET/install.sh reconcile --yes"
   fi
   printf '%s' "$PENDING_MANUAL_EXPLANATIONS" | sed 's/^/  - /' >&2
