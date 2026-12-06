@@ -84,7 +84,7 @@ gpg() {
     *--list-secret-keys*)
       # gpg exits 2 for a secret key it does not have.
       [[ $gpg_secret_present == yes ]] || return 2
-      printf 'fpr:::::::::%s:\n' "$GPG_KEY_ID" ;;
+      printf 'sec:u:255:22:0123456789ABCDEF:1700000000:::\nfpr:::::::::%s:\n' "$GPG_KEY_ID" ;;
     *--list-keys*) printf 'uid:::::::::Test User <test@example.com>:\n' ;;
     '--armor --export '*) printf '%s\n' '-----BEGIN PGP PUBLIC KEY BLOCK-----' 'PUBLIC FIXTURE' '-----END PGP PUBLIC KEY BLOCK-----' ;;
     *--quick-generate-key*) printf '[GNUPG:] KEY_CREATED P %s\n' "$GPG_KEY_ID" ;;
@@ -97,7 +97,7 @@ git() {
   case "$*" in
     'config --global user.name') echo 'Test User' ;;
     'config --global user.email') echo test@example.com ;;
-    '-C '*commit*) [[ $signing_ok == yes ]] ;;
+    *'-C '*commit*) [[ $signing_ok == yes ]] ;;
     '-C '*) return 0 ;;
     'config --global user.signingkey '*|'config --global gpg.format openpgp'|'config --global commit.gpgsign true') return 0 ;;
     *) fail "unexpected git call: $*" ;;
@@ -170,6 +170,12 @@ grep -q "$GPG_KEY_ID" "$fixture/error" || fail 'GPG fingerprint missing'
 api_gpg=89ABCDEF01234567
 expect_exit 0 provision_gpg
 grep -q '^config --global commit.gpgsign true$' "$fixture/git-calls" || fail 'registered key did not enable signing'
+grep -q -- '-c core\.hooksPath=/dev/null -c core\.fsmonitor=false -C .*commit' "$fixture/git-calls" ||
+  fail 'signing verification commit did not disable hooks/fsmonitor'
+(
+  gpg() { printf 'ssb:u:255:22:0123456789ABCDEF:1700000000:::\nfpr:::::::::%s:\n' "$GPG_KEY_ID"; }
+  ! gpg_secret_fingerprint "$GPG_KEY_ID"
+) || fail 'gpg_secret_fingerprint accepted a subkey (ssb) as a primary key'
 # A selected key that is not in the keyring (gpg exits 2) is reported as such,
 # with status 1.
 gpg_secret_present=no

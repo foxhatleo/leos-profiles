@@ -274,8 +274,18 @@ jobs:
             '
           elif [[ $FAMILY == fedora ]]; then
             docker run --rm -v "$PWD:/repo:ro" "$IMAGE" bash -lc '
-              dnf install -y findutils grep rpm ca-certificates &&
-              dnf install -y "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm" &&
+              set -e
+              dnf install -y findutils grep rpm ca-certificates distribution-gpg-keys &&
+              fedora_ver=$(rpm -E %fedora) &&
+              key_file="/usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-free-fedora-$fedora_ver" &&
+              test -r "$key_file" &&
+              rpm --import "$key_file" &&
+              curl --proto "=https" --tlsv1.2 -fsSLo /tmp/rpmfusion-free-release.rpm \
+                "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$fedora_ver.noarch.rpm" &&
+              checksig_out=$(rpmkeys --checksig /tmp/rpmfusion-free-release.rpm) &&
+              printf "%s\n" "$checksig_out" &&
+              [[ $checksig_out != *"NOT OK"* && ( $checksig_out == *signatures* || $checksig_out == *pgp* || $checksig_out == *gpg* ) ]] &&
+              dnf install -y /tmp/rpmfusion-free-release.rpm &&
               bash /repo/tests/package-map-availability.sh fedora &&
               bash /repo/tests/apply-dryrun-test.sh &&
               bash /repo/tests/readonly-test.sh

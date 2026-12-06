@@ -358,6 +358,13 @@ pkg_install() {
 # ...) can still be installed as other packages' dependencies, and they
 # conflict with RPM Fusion's ffmpeg-libs; the plain install then needs the
 # same scoped --allowerasing to replace them.
+verify_rpm_signature() {
+  local rpm_file=$1 out
+  out=$(rpmkeys --checksig "$rpm_file" 2>&1) || return 1
+  [[ $out != *"NOT OK"* ]] || return 1
+  [[ $out == *signatures* || $out == *pgp* || $out == *gpg* ]]
+}
+
 FEDORA_FFMPEG_SWAP=(dnf swap -y ffmpeg-free ffmpeg --allowerasing)
 FEDORA_FFMPEG_INSTALL=(dnf install -y --allowerasing ffmpeg)
 fedora_install_media() {
@@ -367,7 +374,25 @@ fedora_install_media() {
     [[ $package == ffmpeg ]] || others+=("$package")
   done
   if ! package_installed rpmfusion-free-release; then
-    run_root dnf install -y "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
+    local release_ver key_file rpm_url rpm_tmp local_rpm
+    release_ver=$(rpm -E %fedora)
+    key_file="/usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-free-fedora-$release_ver"
+    rpm_url="https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$release_ver.noarch.rpm"
+    pkg_install distribution-gpg-keys
+    if [[ $DRY_RUN -eq 1 ]]; then
+      say "Would verify $rpm_url against $key_file and install it"
+    else
+      [[ -r $key_file ]] || die "Missing RPM Fusion GPG key in distribution-gpg-keys: $key_file"
+      rpm_tmp=$(mktemp -d)
+      track_temp "$rpm_tmp"
+      local_rpm="$rpm_tmp/rpmfusion-free-release-$release_ver.noarch.rpm"
+      curl --proto '=https' --tlsv1.2 --silent --show-error --fail --location \
+        --connect-timeout 15 --max-time 120 --retry 3 -o "$local_rpm" "$rpm_url" ||
+        die "Could not download RPM Fusion release package from $rpm_url"
+      run_root rpm --import "$key_file"
+      verify_rpm_signature "$local_rpm" || die "RPM Fusion release package failed GPG signature verification: $local_rpm"
+      run_root dnf install -y "$local_rpm"
+    fi
   fi
   pkg_install ${others[@]+"${others[@]}"}
   # The RPM Fusion package is named ffmpeg; Fedora's is ffmpeg-free.
