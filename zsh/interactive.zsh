@@ -90,14 +90,39 @@ autoload -Uz compinit compaudit
   # normally enabled in env.zsh) works regardless of the ambient option set.
   emulate -L zsh
   setopt extended_glob
-  local dump insecure stamp fpath_record= fresh=0 dir fpath_state=
+  local dump insecure stamp fpath_record= comp_dir= fresh=0 dir fpath_state=
   local -a legacy fpath_lines mtime
   local -A info
   if (( $+functions[__leos_cache_dir] )) && __leos_cache_dir; then
+    comp_dir=${REPLY:h}/completions
+    if [[ ! -L $comp_dir ]]; then
+      [[ -d $comp_dir ]] || command mkdir -m 700 -- "$comp_dir" 2>/dev/null || true
+      if [[ -d $comp_dir && ! -L $comp_dir && -O $comp_dir ]]; then
+        zmodload -F zsh/stat b:zstat 2>/dev/null
+        if zstat -H info -- "$comp_dir" 2>/dev/null; then
+          if (( info[mode] & 8#22 )); then
+            local -a cstale=("$comp_dir"/*(N))
+            (( ! $#cstale )) || rm -f -- "${cstale[@]}" 2>/dev/null || true
+          fi
+          (( (info[mode] & 8#777) == 8#700 )) || chmod 700 "$comp_dir" 2>/dev/null || true
+        fi
+        (( ${fpath[(Ie)$comp_dir]} )) || fpath=("$comp_dir" $fpath)
+      fi
+    fi
     dump=${REPLY:h}/zcompdump-$ZSH_VERSION
     fpath_record=$dump.fpath
-    # Never let compinit source a dump that is not this user's regular file.
-    if [[ -e $dump || -L $dump ]] && [[ ! -f $dump || -L $dump || ! -O $dump ]]; then
+    # Never let compinit source a dump or .zwc that is unsafe (symlink, foreign
+    # owner, or group/world writable).
+    if [[ -e $dump || -L $dump ]] && {
+      (( $+functions[__leos_cache_safe_file] )) && ! __leos_cache_safe_file "$dump" ||
+      [[ ! -f $dump || -L $dump || ! -O $dump ]]
+    }; then
+      rm -f -- "$dump" "$dump.zwc" 2>/dev/null
+    fi
+    if [[ -e $dump.zwc || -L $dump.zwc ]] && {
+      (( $+functions[__leos_cache_safe_file] )) && ! __leos_cache_safe_file "$dump.zwc" ||
+      [[ ! -f $dump.zwc || -L $dump.zwc || ! -O $dump.zwc ]]
+    }; then
       rm -f -- "$dump" "$dump.zwc" 2>/dev/null
     fi
     # Once: remove the dumps earlier versions of this profile left in HOME
@@ -174,7 +199,7 @@ autoload -Uz compinit compaudit
   # Compile the dump so later shells map it instead of re-parsing ~60KB of Zsh
   # source; compinit prefers a .zwc that is newer than its origin.
   if [[ -s $dump && ( ! -s $dump.zwc || $dump -nt $dump.zwc ) ]]; then
-    zcompile -R "$dump" 2>/dev/null || true
+    ( umask 077 && zcompile -R "$dump" ) 2>/dev/null && chmod 600 "$dump.zwc" 2>/dev/null || true
   fi
   return 0
 }
@@ -199,20 +224,20 @@ _leos_plugin fzf-tab/fzf-tab.plugin.zsh
 # typed for the first time still gets a suggestion. The size cap switches off
 # EVERY strategy once the line is longer, not just the completion one, so it is
 # set well above ordinary command lengths; it still keeps a large paste from
-# running the completion strategy on every keystroke.
-ZSH_AUTOSUGGEST_STRATEGY=(history completion)
-ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE=100
+# running the completion strategy on every keystroke. User settings win.
+(( $+ZSH_AUTOSUGGEST_STRATEGY )) || ZSH_AUTOSUGGEST_STRATEGY=(history completion)
+: ${ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE:=100}
 # The completion strategy runs the real completer in a background pty. These
 # completers start a Node, Ruby or Bash program, or walk every ref of a large
 # repository, for each suggestion (20-55 ms of CPU apiece), so lines that start
 # with them get history suggestions only. Tab completion is unaffected.
-ZSH_AUTOSUGGEST_COMPLETION_IGNORE='(brew|npm|npx|pnpm|yarn|bun|heroku|pyenv|rbenv|gcloud|git (checkout|switch|restore|log|show|diff|rebase|merge|cherry-pick|branch)) *'
+: ${ZSH_AUTOSUGGEST_COMPLETION_IGNORE:='(brew|npm|npx|pnpm|yarn|bun|heroku|pyenv|rbenv|gcloud|git (checkout|switch|restore|log|show|diff|rebase|merge|cherry-pick|branch)) *'}
 # Wrap the widgets once, at the first prompt, instead of re-wrapping all of
 # them (600+) before every prompt, which cost ~8 ms per Enter. The first prompt
 # comes after everything else here, zsh-syntax-highlighting and
 # local/private-interactive.zsh included, so autosuggestions still wraps
 # outermost. A widget created later needs `_zsh_autosuggest_bind_widgets`.
-ZSH_AUTOSUGGEST_MANUAL_REBIND=1
+: ${ZSH_AUTOSUGGEST_MANUAL_REBIND:=1}
 _leos_plugin zsh-autosuggestions/zsh-autosuggestions.zsh
 
 # Custom completions (after compinit).
@@ -289,6 +314,7 @@ if whence -p starship >/dev/null; then
     # defines one, or cannot be read.
     typeset -g __leos_starship_rprompt=$RPROMPT
     __leos_starship_right() {
+      [[ -z ${RPROMPT-} || $RPROMPT == "$__leos_starship_rprompt" ]] || return 0
       if [[ -r ${STARSHIP_CONFIG:-} && "$(<$STARSHIP_CONFIG)" != *right_format* ]]; then
         RPROMPT=
       else

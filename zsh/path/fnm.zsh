@@ -10,15 +10,21 @@ if whence -p fnm >/dev/null; then
   # can fall back to POSIX output — which omits the zsh chpwd hook --use-on-cd
   # relies on — when zsh is started by something that is not a shell.
   #
-  # A nested shell inherits its parent's multishell bin, and `fnm env` only
-  # prepends a new one, so every level of nesting stacked another. Drop the
-  # inherited ones first; this shell gets its own below.
-  path=(${path:#*/fnm_multishells/*/bin})
-  eval "$(fnm env --use-on-cd --shell zsh)"
-  # fnm never deletes those per-shell links; prune dead ones once a day.
-  if [[ ${FNM_MULTISHELL_PATH:-} == */fnm_multishells/* ]]; then
-    __leos_fnm_prune_daily "${FNM_MULTISHELL_PATH:h}"
-  fi
+  # Capture output before stripping inherited multishell paths so a failing
+  # `fnm env` does not leave nested shells without their inherited Node PATH.
+  () {
+    local fnm_env
+    if fnm_env=$(fnm env --use-on-cd --shell zsh) && [[ -n $fnm_env ]]; then
+      path=(${path:#*/fnm_multishells/*/bin})
+      eval "$fnm_env"
+      # fnm never deletes those per-shell links; prune dead ones once a day.
+      if [[ ${FNM_MULTISHELL_PATH:-} == */fnm_multishells/* ]]; then
+        __leos_fnm_prune_daily "${FNM_MULTISHELL_PATH:h}"
+      fi
+    else
+      __leos_puts_err "fnm env failed; keeping existing fnm paths."
+    fi
+  }
 fi
 
 :

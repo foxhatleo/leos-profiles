@@ -131,7 +131,7 @@ typeset -gA __leos_wrappers=()
 if [[ ${LEOS_DISABLE_ALIASES:-0} != 1 ]]; then
   (( ! ${+aliases[ls]} )) || unalias ls
   (( ! ${+aliases[cat]} )) || unalias cat
-  if command -v eza >/dev/null 2>&1; then
+  if whence -p eza >/dev/null; then
     # eza only for a terminal, as cat below: a pipe or redirection (`ls | wc
     # -l`, `ls > list`) keeps the real ls's one-name-per-line output.
     function ls {
@@ -146,7 +146,7 @@ if [[ ${LEOS_DISABLE_ALIASES:-0} != 1 ]]; then
     function ls { command ls "${__leos_ls_color[@]}" "$@"; }
     __leos_wrappers[ls]=$functions[ls]
   fi
-  if command -v bat >/dev/null 2>&1; then
+  if whence -p bat >/dev/null; then
     # bat only where it is a drop-in: a terminal reading plain file operands.
     # Any option (`cat -v`, `cat -n`, `cat --`) and any pipe or redirection
     # gets the real cat, so scripts and muscle memory keep POSIX behaviour.
@@ -249,7 +249,7 @@ zstyle ':completion:*:descriptions' format '[%d]'            # fzf-tab uses thes
 # Directory preview in fzf-tab's finder, matching the eza/bat aesthetic above.
 # Without eza (it is not packaged on every distribution) the real ls draws it;
 # BSD ls only colours a terminal unless CLICOLOR_FORCE is set.
-if command -v eza >/dev/null 2>&1; then
+if whence -p eza >/dev/null; then
   zstyle ':fzf-tab:complete:cd:*' fzf-preview 'eza -1 --color=always $realpath'
 elif [[ ${__leos_ls_color[1]-} == --color=auto ]]; then
   zstyle ':fzf-tab:complete:cd:*' fzf-preview 'command ls -1 --color=always $realpath'

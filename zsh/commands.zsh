@@ -1,6 +1,6 @@
 # Leo's Profiles — user commands (zsh)
 
-__rmdsstore() {
+__leos_rmdsstore() {
   if [[ $(uname -s) != Darwin ]]; then
     __leos_puts_err "rmdsstore only supports the macOS data-volume layout."
     return 1
@@ -18,8 +18,24 @@ __rmdsstore() {
     __leos_puts_err "/usr/bin/python3 (the system Python) is required for rmdsstore."
     return 1
   fi
+  local -a scan_roots=()
+  local past_opts=0 a
+  for a in "$@"; do
+    if (( ! past_opts )) && [[ $a == -- ]]; then
+      past_opts=1; continue
+    fi
+    if (( ! past_opts )) && [[ $a == --dry-run || $a == --purge-recycle-bins ]]; then
+      continue
+    fi
+    past_opts=1
+    scan_roots+=("$a")
+  done
   sudo /usr/bin/python3 -I "$LEOS_PROFILES/util/rmdsstore.py" "$@" || return $?
-  __leos_puts "Finished scanning $*"
+  if (( ${#scan_roots[@]} )); then
+    __leos_puts "Finished scanning ${scan_roots[*]}"
+  else
+    __leos_puts "Finished scanning default macOS roots."
+  fi
 }
 
 # Remove all .DS_Store and sibling metadata files under standard macOS roots.
@@ -35,17 +51,21 @@ rmdsstore() {
       *) break ;;
     esac
   done
-  __rmdsstore "${options[@]}" "$@"
+  __leos_rmdsstore "${options[@]}" "$@"
 }
 
 # Clear known history files. The aggressive mode adds the legacy broad globs,
 # but still never recursively deletes a matched directory.
 clear-history() {
-  local aggressive=${1:-} f exit_code=0
+  if (( $# > 1 )) || [[ $# == 1 && ${1:-} != --aggressive ]]; then
+    __leos_puts_err "Usage: clear-history [--aggressive]"
+    return 2
+  fi
+  local aggressive=${1:-} histfile=${HISTFILE:-${ZDOTDIR:-$HOME}/.zsh_history} f exit_code=0
   local -a candidates
   # The profile's HISTFILE is in ZDOTDIR when that is set; the HOME copy is
   # zsh's usual place, and where earlier versions of this profile kept it.
-  candidates=("${ZDOTDIR:-$HOME}/.zsh_history" "$HOME/.zsh_history" "$HOME/.bash_history" "$HOME/.python_history"
+  candidates=("$histfile" "${ZDOTDIR:-$HOME}/.zsh_history" "$HOME/.zsh_history" "$HOME/.bash_history" "$HOME/.python_history"
               "$HOME/.node_repl_history" "$HOME/.lesshst")
   if [[ $aggressive == --aggressive ]]; then
     # Completion dumps: the profile's own (cache root, one per Zsh version)
@@ -58,8 +78,8 @@ clear-history() {
     [[ -f $f || -L $f ]] || continue
     rm -f -- "$f" || exit_code=1
   done
-  : > "$HISTFILE" 2>/dev/null || exit_code=1
-  fc -p "$HISTFILE" 2>/dev/null || exit_code=1
+  (umask 077 && : > "$histfile") 2>/dev/null && chmod 600 "$histfile" 2>/dev/null || exit_code=1
+  fc -p "$histfile" 2>/dev/null || exit_code=1
   if [[ -d $HOME/.lldb ]]; then
     for f in $HOME/.lldb/*history(N); do
       if [[ -f $f || -L $f ]]; then rm -f -- "$f" || exit_code=1; fi
@@ -72,7 +92,7 @@ clear-history() {
 }
 
 # Show/hide hidden files in Finder (macOS).
-__hidden-set() {
+__leos_hidden_set() {
   if [[ $(uname -s) == Darwin ]]; then
     defaults write com.apple.Finder AppleShowAllFiles "$1" || return 1
     killall Finder >/dev/null 2>&1 || true
@@ -81,13 +101,20 @@ __hidden-set() {
     return 1
   fi
 }
-hidden-on()  { __hidden-set YES; }
-hidden-off() { __hidden-set NO; }
+hidden-on()  { __leos_hidden_set YES; }
+hidden-off() { __leos_hidden_set NO; }
 
 # Make a directory then cd into it.
 mkcdir() {
-  if (( $# == 0 )); then
-    echo "Usage: mkcdir <directory>"; return 1
+  if [[ ${1:-} == -- ]]; then
+    shift
+  elif [[ ${1:-} == -* ]]; then
+    __leos_puts_err "Usage: mkcdir <directory>"
+    return 2
+  fi
+  if (( $# != 1 )) || [[ -z $1 ]]; then
+    __leos_puts_err "Usage: mkcdir <directory>"
+    return 2
   fi
   mkdir -p -- "$1" && cd -- "$1"
 }
@@ -124,32 +151,44 @@ bye() {
 
   __leos_puts "Bye!"
 
-  sudo -v || { __leos_puts_err "sudo authentication is required for the cleanup routine."; return 1; }
-
   # A local export is automatically restored even on an early function return.
   if [[ -n $non_interactive ]]; then
     local -x HOMEBREW_NO_ASK=1
   fi
 
-  if (( $+functions[brew-checkup] )); then __leos_puts "Doing brew checkup..."; brew-checkup || exit_code=1; fi
-  if (( $+functions[apt-checkup]   )); then __leos_puts "Doing apt checkup...";  apt-checkup || exit_code=1; fi
-  if (( $+functions[dnf-checkup]   )); then __leos_puts "Doing dnf checkup...";  dnf-checkup || exit_code=1; fi
-  if (( $+functions[pacman-checkup] )); then __leos_puts "Doing pacman checkup..."; pacman-checkup || exit_code=1; fi
-  if (( $+functions[ai-checkup]    )); then __leos_puts "Doing AI tools checkup..."; ai-checkup || exit_code=1; fi
-
-  if [[ -n $wipe_history ]]; then
-    __leos_puts "Clearing history files..."
-    if [[ -n $aggressive_history ]]; then
-      clear-history --aggressive || exit_code=1
-    else
-      clear-history || exit_code=1
-    fi
-  fi
-
   if [[ $(uname -s) == Darwin ]]; then
-    __leos_puts "Restarting Finder, Dock, SystemUIServer..."
+    if (( $+functions[brew-checkup] )); then __leos_puts "Doing brew checkup..."; brew-checkup || exit_code=1; fi
+    if (( $+functions[ai-checkup]   )); then __leos_puts "Doing AI tools checkup..."; ai-checkup || exit_code=1; fi
+    if [[ -n $wipe_history ]]; then
+      __leos_puts "Clearing history files..."
+      if [[ -n $aggressive_history ]]; then
+        clear-history --aggressive || exit_code=1
+      else
+        clear-history || exit_code=1
+      fi
+    fi
     if [[ -n $purge_recycle_bins ]]; then rmdsstore --purge-recycle-bins || exit_code=1; else rmdsstore || exit_code=1; fi
+    sudo -k 2>/dev/null || true
+    __leos_puts "Restarting Finder, Dock, SystemUIServer..."
     killall Finder Dock SystemUIServer || exit_code=1
+  else
+    if (( $+functions[apt-checkup] || $+functions[dnf-checkup] || $+functions[pacman-checkup] )); then
+      sudo -v || { __leos_puts_err "sudo authentication is required for system package updates."; return 1; }
+    fi
+    if (( $+functions[apt-checkup]    )); then __leos_puts "Doing apt checkup...";    apt-checkup || exit_code=1; fi
+    if (( $+functions[dnf-checkup]    )); then __leos_puts "Doing dnf checkup...";    dnf-checkup || exit_code=1; fi
+    if (( $+functions[pacman-checkup] )); then __leos_puts "Doing pacman checkup..."; pacman-checkup || exit_code=1; fi
+    sudo -k 2>/dev/null || true
+    if (( $+functions[brew-checkup]   )); then __leos_puts "Doing brew checkup...";   brew-checkup || exit_code=1; fi
+    if (( $+functions[ai-checkup]     )); then __leos_puts "Doing AI tools checkup..."; ai-checkup || exit_code=1; fi
+    if [[ -n $wipe_history ]]; then
+      __leos_puts "Clearing history files..."
+      if [[ -n $aggressive_history ]]; then
+        clear-history --aggressive || exit_code=1
+      else
+        clear-history || exit_code=1
+      fi
+    fi
   fi
 
   if [[ -n $no_exit ]]; then
@@ -261,7 +300,7 @@ leos-doctor() {
         esac ;;
       warning) print -r -- "  warning  $fields[2]: $fields[3]" ;;
       conflict) print -r -- "  conflict $fields[2]: $fields[3] ($fields[4])" ;;
-      migration) print -r -- "  pending  migration: $fields[2] ${fields[3]:-}" ;;
+      migration) print -r -- "  pending  migration: $fields[2] ${fields[3]:-}${fields[4]:+ ($fields[4])}" ;;
       shadow) print -r -- "  note     $fields[3] is shadowed by the profile's $fields[4]" ;;
       existing) print -r -- "  note     $fields[2] at $fields[3]: $fields[4]" ;;
     esac
@@ -297,7 +336,7 @@ ai-checkup() {
 # Debian's gdm3 name on every distribution.
 __leos_display_manager() {
   local service
-  command -v systemctl >/dev/null 2>&1 || return 1
+  whence -p systemctl >/dev/null || return 1
   for service in gdm3 gdm sddm lightdm; do
     systemctl cat "$service" >/dev/null 2>&1 && { print -r -- "$service"; return 0; }
   done
@@ -312,8 +351,8 @@ gui-stop() {
   local service; service=$(__leos_display_manager) || { __leos_puts_err "No supported display manager was found."; return 1; }
   sudo systemctl stop "$service"
 }
-gui-disable() { command -v systemctl >/dev/null 2>&1 || { __leos_puts_err "systemd is required."; return 1; }; sudo systemctl set-default multi-user.target && gui-stop; }
-gui-enable()  { command -v systemctl >/dev/null 2>&1 || { __leos_puts_err "systemd is required."; return 1; }; sudo systemctl set-default graphical.target && gui-start; }
+gui-disable() { whence -p systemctl >/dev/null || { __leos_puts_err "systemd is required."; return 1; }; sudo systemctl set-default multi-user.target && gui-stop; }
+gui-enable()  { whence -p systemctl >/dev/null || { __leos_puts_err "systemd is required."; return 1; }; sudo systemctl set-default graphical.target && gui-start; }
 
 # A compact list of the profile's commands. Keep it in step with the README's
 # command table: tests/profile-test.zsh checks that every name listed here is

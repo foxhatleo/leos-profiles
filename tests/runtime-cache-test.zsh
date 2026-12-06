@@ -520,4 +520,42 @@ compdef() { :; }
 source "$root/zsh/path/node.zsh"
 leos-node-completions
 [[ $BUN_ZSH_COMPLETION == yes && $SHELL == /bin/fish ]] || fail 'Bun dialect or parent-shell preservation'
+
+# Repairing an insecure init directory also purges completion dumps, zcompcache,
+# and lazy completion files at the parent cache root.
+comp_root=${init_dir:h}
+mkdir -p "$comp_root/zcompcache" "$comp_root/completions"
+: > "$comp_root/zcompdump-$ZSH_VERSION"
+: > "$comp_root/zcompcache/stale"
+: > "$comp_root/completions/_stale"
+chmod 777 "$init_dir"
+__leos_cache_forget
+__leos_cache_dir || fail 'revalidation after insecure init dir failed'
+[[ ! -e $comp_root/zcompdump-$ZSH_VERSION && ! -e $comp_root/zcompcache && ! -e $comp_root/completions/_stale ]] ||
+  fail 'insecure dir purge left stale completion artifacts'
+
+# Lazy #compdef completion cache writes completions/_<name> + .meta-_<name> (0600)
+# on fpath and invalidates on same-mtime replacement.
+lazy_bin=$tmp/bin/lazytool
+print -rl -- '#!/bin/sh' 'printf "%s\n" "$0 $*" >> "$HOME/lazy-spawns"' \
+  'printf "#compdef lazytool\n# body-v1\n_lazytool() { :; }\n"' > "$lazy_bin"
+chmod +x "$lazy_bin"
+touch -t 202201010000 "$lazy_bin"
+rehash
+rm -f -- "$HOME/lazy-spawns"
+__leos_ensure_completion_file lazytool "$lazy_bin" comp || fail 'lazy completion write failed'
+[[ -s $comp_root/completions/_lazytool && -s $comp_root/completions/.meta-_lazytool ]] ||
+  fail 'lazy completion file or meta sidecar missing'
+(( ${fpath[(Ie)$comp_root/completions]} )) || fail 'completions dir not added to fpath'
+__leos_ensure_completion_file lazytool "$lazy_bin" comp || fail 'lazy completion hit failed'
+[[ $(wc -l < "$HOME/lazy-spawns") -eq 1 ]] || fail 'lazy completion hit re-ran generator'
+print -rl -- '#!/bin/sh' 'printf "%s\n" "$0 $*" >> "$HOME/lazy-spawns"' \
+  'printf "#compdef lazytool\n# body-v2-updated\n_lazytool() { :; }\n"' > "$lazy_bin.new"
+chmod +x "$lazy_bin.new"
+mv -f -- "$lazy_bin.new" "$lazy_bin"
+touch -t 202201010000 "$lazy_bin"
+__leos_ensure_completion_file lazytool "$lazy_bin" comp || fail 'lazy completion stat refresh failed'
+grep -q 'body-v2-updated' "$comp_root/completions/_lazytool" || fail 'lazy completion did not refresh on stat mismatch'
+(( $(wc -l < "$HOME/lazy-spawns") == 2 )) || fail 'lazy completion refresh spawn count unexpected'
+
 print -r -- 'runtime cache tests: PASS'

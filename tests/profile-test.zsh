@@ -1628,4 +1628,174 @@ for module in ("java", "kotlin"):
 PY
 fi
 
+run_block 'compinit rebuilds safely when zcompdump.zwc is symlinked or writable' \
+  HOME="$tmp/zwc-home" ZDOTDIR="$tmp/zwc-home" LEOS_PROFILES_HOME="$root" TERM=xterm-256color PATH="$fakepath" -- '
+  setopt err_return no_unset pipe_fail
+  mkdir -p "$HOME/.cache/leos-profiles/init"
+  chmod 700 "$HOME/.cache" "$HOME/.cache/leos-profiles" "$HOME/.cache/leos-profiles/init"
+  dump=$HOME/.cache/leos-profiles/zcompdump-$ZSH_VERSION
+  : > "$dump"
+  chmod 600 "$dump"
+  print -r -- "/tmp" > "$dump.fpath"
+  ln -s /nonexistent-zwc "$dump.zwc"
+  source "$LEOS_PROFILES_HOME/zsh/start.zsh"
+  [[ ! -L $dump.zwc ]] || { print -u2 -r -- "symlinked zcompdump.zwc survived"; exit 1; }
+'
+
+run_block 'clear-history validates args and recreates custom HISTFILE at 0600' \
+  HOME="$tmp/hist-c3" LEOS_TEST_ROOT="$root" -- '
+  setopt err_return no_unset pipe_fail
+  mkdir -p "$HOME"
+  __leos_puts() { :; }; __leos_puts_err() { print -u2 -r -- "$*"; }; fc() { :; }
+  source "$LEOS_TEST_ROOT/zsh/commands.zsh"
+  HISTFILE="$HOME/.custom_zsh_history"
+  print -r -- "secret" > "$HISTFILE"
+  ! clear-history --bogus 2>/dev/null
+  [[ $(<$HISTFILE) == secret ]] || { print -u2 -r -- "invalid flag modified HISTFILE"; exit 1; }
+  umask 002
+  clear-history
+  [[ ! -s $HISTFILE ]] || { print -u2 -r -- "HISTFILE not truncated"; exit 1; }
+  zmodload -F zsh/stat b:zstat
+  local -A st
+  zstat -H st -- "$HISTFILE"
+  (( (st[mode] & 8#777) == 8#600 )) || { print -u2 -r -- "HISTFILE mode: $(( [##8] st[mode] & 8#777 ))"; exit 1; }
+'
+
+run_block 'mkcdir enforces 1 positional arg and supports --' \
+  HOME="$tmp/mkcdir-home" LEOS_TEST_ROOT="$root" -- '
+  setopt err_return no_unset pipe_fail
+  mkdir -p "$HOME"
+  __leos_puts() { :; }; __leos_puts_err() { print -u2 -r -- "$*"; }
+  source "$LEOS_TEST_ROOT/zsh/commands.zsh"
+  ! mkcdir 2>/dev/null
+  ! mkcdir -bad 2>/dev/null
+  ! mkcdir one two 2>/dev/null
+  cd "$HOME"
+  mkcdir -- -dashdir
+  [[ ${PWD:t} == -dashdir ]]
+'
+
+run_block 'bye orders sudo after unprivileged checkups on macOS and drops credential cache' \
+  HOME="$tmp/bye-macos" LEOS_TEST_ROOT="$root" BYE_LOG="$tmp/bye-macos.log" -- '
+  setopt err_return no_unset pipe_fail
+  mkdir -p "$HOME"
+  : > "$BYE_LOG"
+  __leos_puts() { print -r -- "MSG: $*" >> "$BYE_LOG"; }; __leos_puts_err() { print -u2 -r -- "$*"; }
+  source "$LEOS_TEST_ROOT/zsh/commands.zsh"
+  uname() { print -r -- Darwin; }
+  sudo() { print -r -- "sudo:$*" >> "$BYE_LOG"; }
+  brew-checkup() { print -r -- "brew-checkup" >> "$BYE_LOG"; }
+  ai-checkup() { print -r -- "ai-checkup" >> "$BYE_LOG"; }
+  clear-history() { print -r -- "clear-history" >> "$BYE_LOG"; }
+  rmdsstore() { print -r -- "rmdsstore" >> "$BYE_LOG"; sudo /usr/bin/python3; }
+  killall() { print -r -- "killall:$*" >> "$BYE_LOG"; }
+  bye --no-exit
+  lines=("${(@f)$(<$BYE_LOG)}")
+  ! (( ${lines[(Ie)sudo:-v]} )) || { print -u2 -r -- "unexpected sudo -v on macOS: $lines"; exit 1; }
+  (( ${lines[(Ie)sudo:-k]} > ${lines[(Ie)rmdsstore]} )) || { print -u2 -r -- "sudo -k not after rmdsstore"; exit 1; }
+  (( ${lines[(Ie)killall:Finder Dock SystemUIServer]} > ${lines[(Ie)sudo:-k]} )) || { print -u2 -r -- "killall before sudo -k"; exit 1; }
+  (( ${lines[(Ie)brew-checkup]} < ${lines[(Ie)rmdsstore]} )) || { print -u2 -r -- "brew-checkup after rmdsstore"; exit 1; }
+'
+
+run_block 'bye on Linux runs sudo -v only for root checkups and sudo -k before ai-checkup' \
+  HOME="$tmp/bye-linux" LEOS_TEST_ROOT="$root" BYE_LOG="$tmp/bye-linux.log" -- '
+  setopt err_return no_unset pipe_fail
+  mkdir -p "$HOME"
+  : > "$BYE_LOG"
+  __leos_puts() { :; }; __leos_puts_err() { print -u2 -r -- "$*"; }
+  source "$LEOS_TEST_ROOT/zsh/commands.zsh"
+  uname() { print -r -- Linux; }
+  sudo() { print -r -- "sudo:$*" >> "$BYE_LOG"; }
+  apt-checkup() { print -r -- "apt-checkup" >> "$BYE_LOG"; }
+  ai-checkup() { print -r -- "ai-checkup" >> "$BYE_LOG"; }
+  clear-history() { :; }
+  bye --no-exit
+  lines=("${(@f)$(<$BYE_LOG)}")
+  (( ${lines[(Ie)sudo:-v]} < ${lines[(Ie)apt-checkup]} )) || exit 1
+  (( ${lines[(Ie)apt-checkup]} < ${lines[(Ie)sudo:-k]} )) || exit 1
+  (( ${lines[(Ie)sudo:-k]} < ${lines[(Ie)ai-checkup]} )) || exit 1
+  unfunction apt-checkup
+  : > "$BYE_LOG"
+  bye --no-exit
+  lines=("${(@f)$(<$BYE_LOG)}")
+  ! (( ${lines[(Ie)sudo:-v]} )) || { print -u2 -r -- "Linux bye ran sudo -v without root checkup"; exit 1; }
+'
+
+run_block 'fnm.zsh preserves inherited multishell PATH when fnm env fails' \
+  HOME="$tmp/fnm-fail" LEOS_TEST_ROOT="$root" -- '
+  setopt err_return no_unset pipe_fail
+  mkdir -p "$HOME/bin" "$HOME/fnm_multishells/old/bin"
+  print -rl -- "#!/bin/sh" "exit 1" > "$HOME/bin/fnm"
+  chmod +x "$HOME/bin/fnm"
+  __leos_puts() { :; }; __leos_puts_err() { print -r -- "WARN: $*" >> "$HOME/warns"; }
+  path=("$HOME/fnm_multishells/old/bin" "$HOME/bin" $path)
+  source "$LEOS_TEST_ROOT/zsh/cache.zsh"
+  source "$LEOS_TEST_ROOT/zsh/path/fnm.zsh"
+  (( ${path[(Ie)$HOME/fnm_multishells/old/bin]} )) || { print -u2 -r -- "lost inherited fnm path"; exit 1; }
+  grep -q "fnm env failed" "$HOME/warns"
+'
+
+run_block 'user ZSH_AUTOSUGGEST_* and RPROMPT overrides win' \
+  HOME="$tmp/overrides-home" ZDOTDIR="$tmp/overrides-home" LEOS_PROFILES_HOME="$root" \
+  LEOS_PROFILES_ZSH="$root/zsh" LEOS_TEST_ROOT="$root" TERM=xterm-256color PATH="$tmp/ss-home/bin:$fakepath" -- '
+  setopt err_return no_unset pipe_fail
+  mkdir -p "$HOME"
+  __leos_puts() { :; }; __leos_puts_err() { :; }; __leos_entry() { :; }
+  ZSH_AUTOSUGGEST_STRATEGY=(completion)
+  ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE=42
+  ZSH_AUTOSUGGEST_MANUAL_REBIND=0
+  source "$LEOS_TEST_ROOT/zsh/cache.zsh"
+  source "$LEOS_TEST_ROOT/zsh/interactive.zsh"
+  [[ ${(j:,:)ZSH_AUTOSUGGEST_STRATEGY} == completion && $ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE == 42 ]] || exit 1
+  RPROMPT="%T"
+  __leos_starship_right
+  [[ $RPROMPT == "%T" ]] || { print -u2 -r -- "custom RPROMPT clobbered: $RPROMPT"; exit 1; }
+'
+
+run_block 'leos-doctor prints migration detail field 4' \
+  HOME="$tmp/doc-mig" LEOS_TEST_ROOT="$root" LEOS_PROFILES="$tmp/doc-mig-profile" -- '
+  setopt err_return no_unset pipe_fail
+  mkdir -p "$LEOS_PROFILES"
+  print -rl -- \
+    "printf '\''migration\\tgit-checkout\\t~/.pyenv\\tmoves to default branch\\n'\''" \
+    "printf '\''postcondition\\tpackages\\tverified\\n'\''" > "$LEOS_PROFILES/install.sh"
+  __leos_puts() { print -r -- "$*"; }; __leos_puts_err() { print -r -- "$*"; }
+  source "$LEOS_TEST_ROOT/zsh/commands.zsh"
+  out=$(leos-doctor)
+  [[ $out == *"pending  migration: git-checkout ~/.pyenv (moves to default branch)"* ]] || {
+    print -u2 -r -- "unexpected doctor output: $out"; exit 1
+  }
+'
+
+run_block 'uv and bun write #compdef completions lazily to fpath without eager eval' \
+  HOME="$tmp/lazy-uv-bun" LEOS_TEST_ROOT="$root" -- '
+  setopt err_return no_unset pipe_fail
+  mkdir -p "$HOME/bin"
+  print -rl -- "#!/bin/sh" "printf '\''%s\\n'\'' \"uv \$*\" >> \"\$HOME/spawns\"" \
+    "printf '\''#compdef uv\\ntypeset -g UV_EAGER_SOURCED=yes\\n_uv() { :; }\\n'\''" > "$HOME/bin/uv"
+  print -rl -- "#!/bin/sh" "printf '\''%s\\n'\'' \"bun \$*\" >> \"\$HOME/spawns\"" \
+    "printf '\''#compdef bun\\ntypeset -g BUN_EAGER_SOURCED=yes\\n_bun() { :; }\\n'\''" > "$HOME/bin/bun"
+  chmod +x "$HOME/bin/uv" "$HOME/bin/bun"
+  path=("$HOME/bin" $path)
+  __leos_add_path() { :; }; __leos_puts() { :; }; __leos_puts_err() { :; }
+  typeset -ga COMPDEF_LOG=()
+  compdef() { COMPDEF_LOG+=("$*"); }
+  source "$LEOS_TEST_ROOT/zsh/cache.zsh"
+  source "$LEOS_TEST_ROOT/zsh/path/uv.zsh"
+  source "$LEOS_TEST_ROOT/zsh/path/node.zsh"
+  leos-node-completions
+  [[ -z ${UV_EAGER_SOURCED:-} && -z ${BUN_EAGER_SOURCED:-} ]] || {
+    print -u2 -r -- "lazy #compdef script was sourced eagerly at startup"; exit 1
+  }
+  comp_dir=$HOME/.cache/leos-profiles/completions
+  [[ -s $comp_dir/_uv && -s $comp_dir/_bun && -s $comp_dir/.meta-_uv && -s $comp_dir/.meta-_bun ]] || exit 1
+  (( ${fpath[(Ie)$comp_dir]} )) || exit 1
+  (( ${COMPDEF_LOG[(Ie)_uv uv]} && ${COMPDEF_LOG[(Ie)_bun bun]} )) || {
+    print -u2 -r -- "missing lazy compdef: ${(j:,:)COMPDEF_LOG}"; exit 1
+  }
+  source "$LEOS_TEST_ROOT/zsh/path/uv.zsh"
+  leos-node-completions
+  [[ $(wc -l < "$HOME/spawns") -eq 2 ]] || { print -u2 -r -- "lazy cache missed on second call"; exit 1; }
+'
+
 print -r -- 'profile tests: PASS'

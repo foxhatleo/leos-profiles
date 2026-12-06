@@ -130,10 +130,14 @@ __leos_cache_dir_validate() {
   done
   if (( insecure )); then
     # Other accounts could have changed even owner-only files while their
-    # containing directory was writable. Discard all executable cache bodies
-    # and negative/rehash markers only AFTER both directories are private.
-    local -a stale=("$dir"/*.zsh(N) "$dir"/*.zwc(N) "$dir"/*.failed(N) "$dir"/*-rehash(N))
-    (( ! $#stale )) || rm -f -- "${stale[@]}" 2>/dev/null || return 1
+    # containing directory was writable. Discard all executable cache bodies,
+    # completion files, dumps, and negative/rehash markers only AFTER both
+    # directories are private.
+    local -a stale=(
+      "$dir"/*.zsh(N) "$dir"/*.zwc(N) "$dir"/*.failed(N) "$dir"/*-rehash(N)
+      "${dir:h}"/zcompdump-*(N) "${dir:h}"/zcompcache(N) "${dir:h}"/completions/*(N)
+    )
+    (( ! $#stale )) || rm -rf -- "${stale[@]}" 2>/dev/null || return 1
   fi
   # Earlier versions named entries by the SHA-256 of their identity. Nothing
   # looks those names up any more: remove them (regular files only). Remove
@@ -297,7 +301,9 @@ __leos_init_cache() {
   shift 2
   local real=${bin:A} dir cache failed generated stage identity header line= rc=0
   local usable=0 untrusted=0 f
+  local pregen_set=${__leos_cache_pregen_set:-0} pregen_body=${__leos_cache_pregen-}
   local -A info
+  unset __leos_cache_pregen_set __leos_cache_pregen
   __leos_init_cache_identity "$key" "$real" "$@"
   identity=$REPLY
   # The file name comes from the identity alone, so a changed launcher
@@ -331,7 +337,7 @@ __leos_init_cache() {
       # Throw away the text, compiled sibling and marker as a single entry.
       rm -f -- "$cache" "$cache.zwc" "$failed" 2>/dev/null || usable=0
     fi
-    if (( usable )); then
+    if (( usable && ! pregen_set )); then
       # `read` from a redirection runs in this shell: the identity check costs
       # no fork. A different identity under the same stem (a digest collision),
       # or the same one with a changed launcher, is simply regenerated over.
@@ -351,7 +357,11 @@ __leos_init_cache() {
   fi
 
   (( usable )) || __leos_cache_warn_fallback
-  generated=$("$bin" "$@" 2>/dev/null) || rc=$?
+  if (( pregen_set )); then
+    generated=$pregen_body
+  else
+    generated=$("$bin" "$@" 2>/dev/null) || rc=$?
+  fi
   # Failed generators may print diagnostics or partial code on stdout. Never
   # execute or persist that output. A failure is recorded like an empty
   # generation below: a generator that does not support the arguments (`fzf
@@ -412,6 +422,130 @@ __leos_init_cache() {
   fi
   REPLY=$cache
   return 0
+}
+
+# __leos_ensure_completion_file <name> <bin> [args...]
+# Cache a lazy compsys `#compdef <name>` file in `$cache_root/completions/_<name>`
+# alongside a `.meta-_<name>` identity+stat sidecar so startup avoids eager
+# 100KB+ completion sourcing.
+#   0: lazy completion file is verified on fpath.
+#   1: caller should fall back to leos-source-cached (unsafe cache root,
+#      non-#compdef output, or cached fallback entry; pregenerated text is passed
+#      via __leos_cache_pregen to avoid spawning $bin twice).
+#   2: generator binary exited non-zero.
+__leos_ensure_completion_file() {
+  emulate -L zsh
+  setopt extended_glob
+  zmodload -F zsh/stat b:zstat || return 1
+  local name=$1 bin=$2
+  shift 2
+  local real=${bin:A} init_dir cache_root comp_dir comp_file meta_file init_stem
+  local identity header line= first_line= generated=
+  local stage_comp= stage_meta= usable=1 untrusted=0 rc=0 f
+  local -A info
+
+  __leos_cache_dir || return 1
+  init_dir=$REPLY
+  cache_root=${init_dir:h}
+  comp_dir=$cache_root/completions
+  comp_file=$comp_dir/_$name
+  meta_file=$comp_dir/.meta-_$name
+
+  [[ ! -L $comp_dir ]] || return 1
+  if [[ ! -d $comp_dir ]]; then
+    command mkdir -m 700 -- "$comp_dir" 2>/dev/null || [[ -d $comp_dir && ! -L $comp_dir ]] || return 1
+  fi
+  [[ -O $comp_dir ]] || return 1
+  zstat -H info -- "$comp_dir" 2>/dev/null || return 1
+  if (( info[mode] & 8#22 )); then
+    local -a c_stale=("$comp_dir"/*(N))
+    (( (info[mode] & 8#777) == 8#700 )) || chmod 700 "$comp_dir" 2>/dev/null || return 1
+    (( ! $#c_stale )) || rm -f -- "${c_stale[@]}" 2>/dev/null || return 1
+  elif (( (info[mode] & 8#777) != 8#700 )); then
+    chmod 700 "$comp_dir" 2>/dev/null || return 1
+  fi
+  __leos_cache_safe_path "$comp_dir" || return 1
+  (( ${fpath[(Ie)$comp_dir]} )) || fpath=("$comp_dir" $fpath)
+
+  __leos_init_cache_identity "${name}-completion" "$real" "$@"
+  identity=$REPLY
+  __leos_init_cache_stat "$real" ${(f)__leos_init_deps-}
+  header=$identity$'\t'$REPLY
+  __leos_init_cache_name "${name}-completion" "$identity"
+  init_stem=$init_dir/$REPLY
+
+  for f in "$comp_file" "$meta_file"; do
+    if [[ -e $f || -L $f ]]; then
+      if ! __leos_cache_safe_file "$f"; then
+        untrusted=1
+        rm -f -- "$f" 2>/dev/null || usable=0
+      else
+        zstat -H info -- "$f" 2>/dev/null || { usable=0; continue; }
+        if (( (info[mode] & 8#777) != 8#600 )); then
+          chmod 600 "$f" 2>/dev/null || usable=0
+        fi
+      fi
+    fi
+  done
+  if (( untrusted )); then
+    rm -f -- "$comp_file" "$meta_file" 2>/dev/null || usable=0
+  fi
+  (( usable )) || return 1
+
+  if [[ -s $comp_file && -s $meta_file ]] &&
+      { IFS= read -r line || [[ -n $line ]]; } < "$meta_file" 2>/dev/null &&
+      [[ $line == "$header" ]] &&
+      { IFS= read -r first_line || [[ -n $first_line ]]; } < "$comp_file" 2>/dev/null &&
+      [[ $first_line == "#compdef $name" || $first_line == "#compdef $name"[[:space:]]* ]]; then
+    return 0
+  fi
+
+  # Reuse a cached fallback script/.failed marker in init_dir without re-spawning $bin.
+  line=
+  if [[ -s $init_stem.zsh ]] && __leos_cache_safe_file "$init_stem.zsh" &&
+      { IFS= read -r line || [[ -n $line ]]; } < "$init_stem.zsh" 2>/dev/null &&
+      [[ $line == "$header" ]]; then
+    return 1
+  fi
+  line=
+  if [[ -f $init_stem.failed ]] && __leos_cache_safe_file "$init_stem.failed" &&
+      { IFS= read -r line || [[ -n $line ]]; } < "$init_stem.failed" 2>/dev/null &&
+      [[ $line == "$header" ]]; then
+    return 1
+  fi
+
+  generated=$("$bin" "$@" 2>/dev/null) || rc=$?
+  (( rc == 0 )) || return 2
+  if [[ -z $generated ]]; then
+    typeset -g __leos_cache_pregen_set=1
+    typeset -g __leos_cache_pregen=""
+    return 1
+  fi
+  first_line=${generated%%$'\n'*}
+  if [[ $first_line == "#compdef $name" || $first_line == "#compdef $name"[[:space:]]* ]]; then
+    stage_comp=$(mktemp "$comp_dir/.comp.XXXXXXXX" 2>/dev/null) || {
+      typeset -g __leos_cache_pregen_set=1
+      typeset -g __leos_cache_pregen=$generated
+      return 1
+    }
+    stage_meta=$(mktemp "$comp_dir/.meta.XXXXXXXX" 2>/dev/null) || {
+      rm -f -- "$stage_comp"
+      typeset -g __leos_cache_pregen_set=1
+      typeset -g __leos_cache_pregen=$generated
+      return 1
+    }
+    if print -r -- "$generated" > "$stage_comp" &&
+        print -r -- "$header" > "$stage_meta" &&
+        mv -f -- "$stage_comp" "$comp_file" &&
+        mv -f -- "$stage_meta" "$meta_file"; then
+      rm -f -- "$init_stem.zsh" "$init_stem.zsh.zwc" "$init_stem.failed" 2>/dev/null || true
+      return 0
+    fi
+    rm -f -- "$stage_comp" "$stage_meta" 2>/dev/null
+  fi
+  typeset -g __leos_cache_pregen_set=1
+  typeset -g __leos_cache_pregen=$generated
+  return 1
 }
 
 # leos-source-cached <key> <bin> [args...]
@@ -493,10 +627,10 @@ leos-refresh-init-cache() {
   fi
   # (N) is required, not decorative: with the default NOMATCH, a single pattern
   # matching nothing aborts the whole `rm` and silently clears nothing at all.
-  local -a stale=($dir/*.zsh(N) $dir/*.zwc(N) $dir/*.failed(N))
+  local -a stale=($dir/*.zsh(N) $dir/*.zwc(N) $dir/*.failed(N) ${dir:h}/completions/_*(N) ${dir:h}/completions/.meta-_*(N))
   if (( $#stale )); then
     rm -f -- $stale
-    __leos_puts "Cleared $#stale cached init file(s) in $dir. Restart the shell to regenerate."
+    __leos_puts "Cleared $#stale cached init/completion file(s) in ${dir:h}. Restart the shell to regenerate."
   else
     __leos_puts "Init cache in $dir is already empty."
   fi

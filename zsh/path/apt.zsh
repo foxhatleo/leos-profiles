@@ -6,7 +6,7 @@
 # An upgrade can rewrite a tool's init logic in a file other than the launcher
 # the init cache is keyed on, so the cache is dropped afterwards, as
 # brew-checkup does (dnf-checkup and pacman-checkup too).
-if command -v apt-get >/dev/null 2>&1; then
+if whence -p apt-get >/dev/null; then
   apt-checkup() {
     sudo apt-get update &&
       sudo env DEBIAN_FRONTEND=noninteractive apt-get \
