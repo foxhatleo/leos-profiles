@@ -19,14 +19,19 @@ import argparse
 import errno
 import os
 import re
+import shutil
 import stat
 import sys
+import time
+import unicodedata
 from dataclasses import dataclass
 
 METADATA_FILES = {".DS_Store", "Thumbs.db", "desktop.ini"}
 RECYCLE_BIN = "$RECYCLE.BIN"
 MACOS_DATA_ROOT = "/System/Volumes/Data"
 MACOS_VOLUMES_ROOT = "/Volumes"
+_PROGRESS_INTERVAL_SEC = 0.05
+_last_progress_at = 0.0
 
 
 @dataclass
@@ -44,28 +49,94 @@ class Result:
 
 
 def _term_width() -> int:
-    try:
-        return os.get_terminal_size().columns
-    except OSError:
-        return 80
+    return shutil.get_terminal_size((80, 24)).columns
+
+
+def _sanitize_text(text: str) -> str:
+    return "".join(
+        "?" if unicodedata.category(ch) in ("Cc", "Cf", "Cs") else ch
+        for ch in text
+    )
+
+
+def _char_display_width(ch: str) -> int:
+    category = unicodedata.category(ch)
+    if category in ("Mn", "Me", "Cf"):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def _display_width(text: str) -> int:
+    return sum(_char_display_width(ch) for ch in text)
+
+
+def _truncate_display_width(text: str, max_cols: int) -> tuple[str, int]:
+    used = 0
+    out: list[str] = []
+    for ch in text:
+        w = _char_display_width(ch)
+        if used + w > max_cols:
+            break
+        out.append(ch)
+        used += w
+    return "".join(out), used
 
 
 def _display_path(path: str, root: str) -> str:
-    sanitized = re.sub(r"[^ a-zA-Z0-9!@#$%^&*()_+={}[\]|\\:;\"'<>,.?/\\~`-]", "?", path)
-    sanitized_root = re.sub(r"[^ a-zA-Z0-9!@#$%^&*()_+={}[\]|\\:;\"'<>,.?/\\~`-]", "?", root)
+    sanitized = _sanitize_text(path)
+    sanitized_root = _sanitize_text(root)
     if sanitized.startswith(sanitized_root):
         return sanitized[len(sanitized_root) :].lstrip(os.sep) or "."
     return sanitized
 
 
-def progress(path: str, root: str, prompt: str = "Scanning: {}...", newline: bool = False) -> None:
-    width = _term_width()
+def _emit_line(message: str) -> None:
+    global _last_progress_at
+    _last_progress_at = 0.0
+    sys.stdout.write(message + "\n")
+    sys.stdout.flush()
+
+
+def progress(
+    path: str,
+    root: str,
+    prompt: str = "Scanning: {}...",
+    newline: bool = False,
+    *,
+    prefix: str | None = None,
+    suffix: str = "...",
+) -> None:
+    global _last_progress_at
     rendered = _display_path(path, root)
-    overhead = len(prompt.format(""))
+    if prefix is None:
+        if "{}" in prompt:
+            head, tail = prompt.split("{}", 1)
+        else:
+            head, tail = prompt, ""
+    else:
+        head, tail = prefix, suffix
+
+    if newline:
+        _emit_line(f"{head}{rendered}{tail}")
+        return
+
+    isatty = getattr(sys.stdout, "isatty", None)
+    if not (callable(isatty) and isatty()):
+        return
+    now = time.monotonic()
+    if now - _last_progress_at < _PROGRESS_INTERVAL_SEC:
+        return
+    _last_progress_at = now
+
+    width = max(1, _term_width())
+    overhead = _display_width(head) + _display_width(tail)
     allowed = max(0, width - overhead)
-    line = prompt.format(rendered[:allowed])[:width]
-    sys.stdout.write(line.ljust(width))
-    sys.stdout.write("\n" if newline else "\r")
+    clipped, clipped_cols = _truncate_display_width(rendered, allowed)
+    line = f"{head}{clipped}{tail}"
+    line_cols = _display_width(line) if allowed == 0 else overhead + clipped_cols
+    if line_cols > width:
+        line, line_cols = _truncate_display_width(line, width)
+    sys.stdout.write(line + (" " * max(0, width - line_cols)) + "\r")
     sys.stdout.flush()
 
 
@@ -88,10 +159,26 @@ def _linux_mount_points() -> set[str]:
     return mount_points
 
 
-def _is_mount_boundary(path: str, mount_points: set[str]) -> bool:
+def _is_mount_boundary(
+    path: str,
+    mount_points: set[str],
+    root_dev: int | None = None,
+    entry_stat: os.stat_result | None = None,
+) -> bool:
+    if entry_stat is None:
+        try:
+            entry_stat = os.stat(path, follow_symlinks=False)
+        except OSError:
+            return False
     # A link to a mount is still a link, not another filesystem to traverse.
-    return not os.path.islink(path) and (
-        os.path.ismount(path) or os.path.realpath(path) in mount_points
+    if stat.S_ISLNK(entry_stat.st_mode):
+        return False
+    if root_dev is not None:
+        if entry_stat.st_dev != root_dev:
+            return True
+        return bool(mount_points) and os.path.realpath(path) in mount_points
+    return os.path.ismount(path) or (
+        bool(mount_points) and os.path.realpath(path) in mount_points
     )
 
 
@@ -103,8 +190,8 @@ def remove_path(
         _, removed = _purge_tree(path, root, dry_run, result, mount_points)
         result.removed += removed
         return
-    verb = "Would remove" if dry_run else "Removing"
-    progress(path, root, prompt=f"{verb} {{}}...", newline=True)
+    verb = "Would remove " if dry_run else "Removing "
+    progress(path, root, prefix=verb, suffix="...", newline=True)
     if dry_run:
         result.removed += 1
         return
@@ -114,11 +201,10 @@ def remove_path(
     except OSError as error:
         # A metadata file we found but cannot delete (permission, immutable flag,
         # I/O) is a genuine failure the caller should see — unlike a directory we
-        # could not even enter (handled in walk_error). Escape braces so a path
-        # containing '{' or '}' cannot break progress()'s str.format template.
+        # could not even enter (handled in walk_error).
         result.failures += 1
-        detail = str(error).replace("{", "{{").replace("}", "}}")
-        progress(path, root, prompt=f"Could not remove ({{}}): {detail}", newline=True)
+        detail = _sanitize_text(str(error))
+        progress(path, root, prefix="Could not remove (", suffix=f"): {detail}", newline=True)
 
 
 # Check capabilities once: unsupported platforms fail closed rather than falling
@@ -153,15 +239,15 @@ def _open_purge_directory(name: str, parent_fd: int | None, observed: os.stat_re
     return descriptor
 
 
-def _purge_error(path: str, root: str, result: Result, error: OSError) -> None:
+def _purge_error(path: str, root: str, result: Result, error: BaseException) -> None:
     result.failures += 1
-    detail = str(error).replace("{", "{{").replace("}", "}}")
-    progress(path, root, prompt=f"Could not remove ({{}}): {detail}", newline=True)
+    detail = _sanitize_text(str(error))
+    progress(path, root, prefix="Could not remove (", suffix=f"): {detail}", newline=True)
 
 
 def _purge_mount(path: str, root: str, result: Result) -> None:
     result.skipped_mounts += 1
-    progress(path, root, prompt="Skipping mounted filesystem {}...", newline=True)
+    progress(path, root, prefix="Skipping mounted filesystem ", suffix="...", newline=True)
 
 
 def _purge_tree(
@@ -183,8 +269,9 @@ def _purge_tree(
         display = root
         for name in parts[:-1]:
             display = os.path.join(display, name)
+            parent_dev = os.fstat(parent_fd).st_dev
             observed = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-            if observed.st_dev != os.fstat(parent_fd).st_dev or _is_mount_boundary(display, mount_points):
+            if _is_mount_boundary(display, mount_points, root_dev=parent_dev, entry_stat=observed):
                 _purge_mount(display, root, result)
                 return False, 0
             next_fd = _open_purge_directory(name, parent_fd, observed, display)
@@ -214,7 +301,8 @@ def _purge_entry(
     directory_fd = None
     try:
         _require_same_entry(observed, os.stat(name, dir_fd=parent_fd, follow_symlinks=False), path)
-        if observed.st_dev != os.fstat(parent_fd).st_dev or _is_mount_boundary(path, mount_points):
+        parent_dev = os.fstat(parent_fd).st_dev
+        if _is_mount_boundary(path, mount_points, root_dev=parent_dev, entry_stat=observed):
             _purge_mount(path, root, result)
             return False, 0
         is_directory = stat.S_ISDIR(observed.st_mode)
@@ -223,9 +311,15 @@ def _purge_entry(
             # The opened descriptor and the parent's entry must still identify
             # the same directory before enumerating it.
             _require_same_entry(observed, os.stat(name, dir_fd=parent_fd, follow_symlinks=False), path)
-            with os.scandir(directory_fd) as entries:
-                children = [(entry.name, entry.stat(follow_symlinks=False)) for entry in entries]
+            children: list[tuple[str, os.stat_result]] = []
             complete = True
+            with os.scandir(directory_fd) as entries:
+                for entry in entries:
+                    try:
+                        children.append((entry.name, entry.stat(follow_symlinks=False)))
+                    except OSError as child_error:
+                        _purge_error(os.path.join(path, entry.name), root, result, child_error)
+                        complete = False
             for child_name, child_stat in children:
                 child_complete, child_removed = _purge_entry(
                     child_name, directory_fd, child_stat, os.path.join(path, child_name),
@@ -236,15 +330,15 @@ def _purge_entry(
             if not complete:
                 return False, removed
         _require_same_entry(observed, os.stat(name, dir_fd=parent_fd, follow_symlinks=False), path)
-        verb = "Would remove" if dry_run else "Removing"
-        progress(path, root, prompt=f"{verb} {{}}...", newline=True)
+        verb = "Would remove " if dry_run else "Removing "
+        progress(path, root, prefix=verb, suffix="...", newline=True)
         if not dry_run:
             if is_directory:
                 os.rmdir(name, dir_fd=parent_fd)
             else:
                 os.unlink(name, dir_fd=parent_fd)
         return True, 1
-    except OSError as error:
+    except (OSError, RecursionError) as error:
         _purge_error(path, root, result, error)
         return False, removed
     finally:
@@ -253,8 +347,8 @@ def _purge_entry(
 
 
 def _directory_key(path: str) -> tuple[int, int]:
-    stat = os.stat(path, follow_symlinks=False)
-    return stat.st_dev, stat.st_ino
+    st = os.stat(path, follow_symlinks=False)
+    return st.st_dev, st.st_ino
 
 
 def unique_roots(roots: list[str]) -> list[str]:
@@ -279,12 +373,22 @@ def unique_roots(roots: list[str]) -> list[str]:
     return unique
 
 
+def _is_readonly_fs(path: str) -> bool:
+    st_rdonly = getattr(os, "ST_RDONLY", 0)
+    if not st_rdonly or not hasattr(os, "statvfs"):
+        return False
+    try:
+        return bool(os.statvfs(path).f_flag & st_rdonly)
+    except OSError:
+        return False
+
+
 def discover_default_roots(
     data_root: str = MACOS_DATA_ROOT, volumes_root: str = MACOS_VOLUMES_ROOT
 ) -> list[str]:
-    """Find the writable macOS data volume and separately mounted volumes."""
+    """Find writable macOS data and separately mounted volumes."""
     roots = []
-    if os.path.isdir(data_root) and not os.path.islink(data_root):
+    if os.path.isdir(data_root) and not os.path.islink(data_root) and not _is_readonly_fs(data_root):
         roots.append(data_root)
 
     entries = []
@@ -292,12 +396,16 @@ def discover_default_roots(
         with os.scandir(volumes_root) as volume_entries:
             entries = sorted(volume_entries, key=lambda entry: entry.name)
     for entry in entries:
-        if (
-            entry.is_dir(follow_symlinks=False)
-            and not entry.is_symlink()
-            and os.path.ismount(entry.path)
-        ):
-            roots.append(entry.path)
+        try:
+            if (
+                entry.is_dir(follow_symlinks=False)
+                and not entry.is_symlink()
+                and os.path.ismount(entry.path)
+                and not _is_readonly_fs(entry.path)
+            ):
+                roots.append(entry.path)
+        except OSError:
+            continue
     return unique_roots(roots)
 
 
@@ -307,29 +415,41 @@ def scan(root: str, dry_run: bool, purge_recycle_bins: bool = False) -> Result:
         raise ValueError(f"Scan root must not be a symbolic link: {root}")
     if not os.path.isdir(root):
         raise ValueError(f"Not a readable directory: {root}")
+    try:
+        root_dev = os.stat(root, follow_symlinks=False).st_dev
+    except OSError as error:
+        raise ValueError(f"Not a readable directory: {root}") from error
 
     result = Result()
 
     try:
-        mount_points = _linux_mount_points()
+        all_mounts = _linux_mount_points()
     except OSError as error:
-        _purge_error(root, root, result, error)
+        result.failures += 1
+        detail = _sanitize_text(str(error))
+        mount_path = error.filename or "/proc/self/mountinfo"
+        progress(mount_path, root, prefix="Could not read Linux mount table (", suffix=f"): {detail}", newline=True)
         return result
+
+    if all_mounts:
+        real_root = os.path.realpath(root)
+        real_prefix = real_root if real_root == os.sep else real_root + os.sep
+        mount_points = {mp for mp in all_mounts if mp.startswith(real_prefix)}
+    else:
+        mount_points = set()
 
     def walk_error(error: OSError) -> None:
         failed_path = error.filename or root
-        # The error text contains the path; escape braces so progress()'s
-        # str.format template cannot choke on it.
-        detail = str(error).replace("{", "{{").replace("}", "}}")
+        detail = _sanitize_text(str(error))
         if getattr(error, "errno", None) in (errno.EACCES, errno.EPERM):
             # macOS TCC/SIP blocks traversal of protected trees (Mail, Photos,
             # ...) even under sudo. That is "nothing to clean here", not a
             # deletion failure, so a clean sweep still exits 0.
             result.skipped_unreadable += 1
-            progress(failed_path, root, prompt=f"Skipping unreadable ({{}}): {detail}", newline=True)
+            progress(failed_path, root, prefix="Skipping unreadable (", suffix=f"): {detail}", newline=True)
             return
         result.failures += 1
-        progress(failed_path, root, prompt=f"Could not scan ({{}}): {detail}", newline=True)
+        progress(failed_path, root, prefix="Could not scan (", suffix=f"): {detail}", newline=True)
 
     for current_root, dirs, files in os.walk(
         root, topdown=True, onerror=walk_error, followlinks=False
@@ -338,9 +458,8 @@ def scan(root: str, dry_run: bool, purge_recycle_bins: bool = False) -> Result:
         retained_dirs = []
         for name in dirs:
             candidate = os.path.join(current_root, name)
-            if _is_mount_boundary(candidate, mount_points):
-                result.skipped_mounts += 1
-                progress(candidate, root, prompt="Skipping mounted filesystem {}...", newline=True)
+            if _is_mount_boundary(candidate, mount_points, root_dev=root_dev):
+                _purge_mount(candidate, root, result)
                 continue
             if name == RECYCLE_BIN:
                 if purge_recycle_bins:
@@ -352,7 +471,7 @@ def scan(root: str, dry_run: bool, purge_recycle_bins: bool = False) -> Result:
         for name in files:
             if name in METADATA_FILES:
                 candidate = os.path.join(current_root, name)
-                if _is_mount_boundary(candidate, mount_points):
+                if _is_mount_boundary(candidate, mount_points, root_dev=root_dev):
                     _purge_mount(candidate, root, result)
                     continue
                 remove_path(candidate, root, dry_run, result, is_dir=False)
@@ -376,6 +495,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(errors="replace")
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
         roots = unique_roots(args.root) if args.root else discover_default_roots()
